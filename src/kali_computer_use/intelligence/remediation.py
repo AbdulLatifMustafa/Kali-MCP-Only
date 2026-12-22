@@ -88,7 +88,7 @@ KNOWLEDGE_BASE: dict[str, dict[str, Any]] = {
 
 # Offline version advisory thresholds (minimum recommended major.minor.patch)
 _VERSION_ADVISORIES = [
-    ("apache", re.compile(r"apache[/\s]+(\d+)\.(\d+)\.(\d+)", re.I), (2, 4, 62), "Apache httpd < 2.4.62 may miss security fixes"),
+    ("apache", re.compile(r"apache(?:\s+httpd)?[/\s]+(\d+)\.(\d+)\.(\d+)", re.I), (2, 4, 62), "Apache httpd < 2.4.62 may miss security fixes"),
     ("php", re.compile(r"php[/\s]+(\d+)\.(\d+)\.(\d+)", re.I), (8, 3, 15), "PHP < 8.3.15 is behind current supported security branches"),
     ("nginx", re.compile(r"nginx[/\s]+(\d+)\.(\d+)\.(\d+)", re.I), (1, 26, 2), "Nginx < 1.26.2 should be upgraded to current stable"),
 ]

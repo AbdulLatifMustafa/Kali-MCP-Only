@@ -129,13 +129,14 @@ class SecurityPipeline:
                     if p["state"] == "open":
                         banner = f"{p['product']} {p['version']}".strip()
                         for adv in check_outdated_versions(banner):
+                            details_nm = {**adv, "host": host, "port": int(p["port"])}
                             _register(
                                 "outdated_software",
                                 f"{adv['product']}_{adv['detected_version']}",
                                 f"Outdated {adv['product']} ({adv['detected_version']} < {adv['recommended_min']})",
                                 "nmap",
-                                f"nmap -sV -p {port} --open {host}",
-                                adv,
+                                f"nmap -sV -p {int(p['port'])} --open {host}",
+                                details_nm,
                             )
 
         # 2. Curl (main response + baseline timing + random soft-404 probe)
@@ -289,6 +290,168 @@ class SecurityPipeline:
             "summary": self.db.summary_stats(),
         }
 
+    def _verify_nmap_finding(
+        self,
+        finding: dict[str, Any],
+        *,
+        pre_conf: float,
+        capture_screenshot: bool = False,
+        is_retest: bool = False,
+    ) -> dict[str, Any]:
+        """Re-verify an nmap finding from structured host/port fields (no URL required)."""
+        finding_id = finding["finding_id"]
+        details = finding.get("details") or {}
+        host = str(details.get("host") or "").strip()
+        port_raw = details.get("port")
+        if not host or port_raw is None:
+            row = self.db.fetch_one("SELECT host, port FROM targets WHERE target_id=?", (finding["target_id"],))
+            if row:
+                host = host or str(row["host"] or "").strip()
+                if port_raw is None:
+                    port_raw = row["port"]
+        if not host or port_raw is None:
+            raise ValueError(f"Missing structured host/port for nmap finding {finding_id}")
+        port = int(port_raw)
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Invalid port {port} for nmap finding {finding_id}")
+
+        target_spec = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        self._assert_in_scope(target_spec)
+
+        nmap_cmd = f"nmap -sV -p {port} --open -oX - {shlex.quote(host)}"
+        r_nm = self.guest.run_shell(nmap_cmd, timeout_sec=35.0)
+        nm = parse_nmap_output(r_nm.stdout)
+
+        if r_nm.returncode != 0 or not nm.get("hosts"):
+            self.db.record_verification_run(
+                finding_id,
+                baseline_digest="",
+                probe_digest=hashlib.sha256((r_nm.stdout or "").encode("utf-8", errors="replace")).hexdigest(),
+                control_digest="",
+                diff_score=0.0,
+                repro_ok=False,
+                fresh_context=True,
+                verdict="INCONCLUSIVE",
+                notes=f"nmap_unreachable (rc={r_nm.returncode})",
+            )
+            return {
+                "finding_id": finding_id,
+                "status": "INCONCLUSIVE",
+                "reason": "target_unreachable",
+                "confidence_score": pre_conf,
+                "confidence_breakdown": list(finding.get("confidence_breakdown") or []),
+                "evidence_gate_ok": False,
+                "missing_evidence": ["target_response"],
+                "differential": {"passed": None, "verdict": "INCONCLUSIVE_UNREACHABLE", "diff_score": 0.0},
+                "bundle": None,
+            }
+
+        expected_product = str(details.get("product", "")).strip().lower()
+        open_banners: list[str] = []
+        matched_outdated = False
+        for h in nm.get("hosts", []):
+            for p in h.get("ports", []):
+                if p.get("state") == "open" and int(p.get("port", -1)) == port:
+                    banner = f"{p.get('product', '')} {p.get('version', '')}".strip()
+                    open_banners.append(banner)
+                    hits = check_outdated_versions(banner)
+                    if expected_product:
+                        if any(hit["product"].lower() == expected_product for hit in hits):
+                            matched_outdated = True
+                    elif hits:
+                        matched_outdated = True
+
+        deterministic_proof = matched_outdated
+        repro_ok = matched_outdated
+        diff = {
+            "passed": deterministic_proof,
+            "verdict": "VERIFIED_NMAP_BANNER" if deterministic_proof else "REFUTED_NMAP_BANNER_CHANGED",
+            "diff_score": 1.0 if deterministic_proof else 0.0,
+            "open_banners": open_banners,
+            "host": host,
+            "port": port,
+        }
+
+        shot_bytes = None
+        shot_ext = "png"
+        if capture_screenshot and self.screenshot_fn:
+            try:
+                shot = self.screenshot_fn()
+                shot_bytes = shot.image_bytes
+                shot_ext = shot.fmt
+            except Exception:
+                shot_bytes = None
+
+        if not is_retest and not repro_ok and not deterministic_proof:
+            self.db.record_counter_evidence(finding_id, "replay_failed", diff["verdict"])
+
+        gate_ok, missing = evaluate_evidence_gate(
+            has_request=bool(nmap_cmd),
+            has_response=bool(r_nm.stdout),
+            has_repro_command=bool(finding.get("repro_command") or nmap_cmd),
+            has_sha256_chain=True,
+        )
+        new_status = transition_state(
+            tool_count=len(finding["tools_seen"]),
+            repro_ok=repro_ok,
+            diff_passed=True if deterministic_proof else False,
+            evidence_gate_ok=gate_ok,
+            deterministic_proof=deterministic_proof,
+            counter_evidence_count=self.db.count_counter_evidence(finding_id),
+        )
+        raw_conf, brk = compute_confidence_score(
+            tool_count=len(finding["tools_seen"]),
+            repro_ok=repro_ok,
+            deterministic_proof=deterministic_proof,
+            diff_score=diff["diff_score"],
+            evidence_gate_ok=gate_ok,
+            counter_evidence_count=self.db.count_counter_evidence(finding_id),
+        )
+        cal = self.db.get_calibration_stats()
+        conf = apply_temperature(raw_conf, cal["temperature"])
+        if cal["temperature"] != 1.0:
+            brk.append(f"calibrated_temp={cal['temperature']} (raw={raw_conf:.2f} -> {conf:.2f})")
+
+        if not is_retest and new_status in ("VERIFIED", "REFUTED"):
+            self.db.record_calibration_outcome(
+                finding_id,
+                predicted_prob=pre_conf,
+                actual_outcome=1 if new_status == "VERIFIED" else 0,
+                source="verifier",
+            )
+
+        finding["status"] = new_status
+        finding["confidence_score"] = conf
+        finding["confidence_breakdown"] = brk
+        bundle = create_poc_bundle(
+            self.db, self.bundles_root, finding,
+            raw_request=nmap_cmd, raw_response=r_nm.stdout,
+            negative_control=diff, screenshot_bytes=shot_bytes, screenshot_ext=shot_ext,
+            keys_dir=self.bundles_root.parent / "keys",
+        )
+        self.db.update_finding_state(finding_id, status=new_status, confidence_score=conf, breakdown=brk)
+        self.db.record_verification_run(
+            finding_id,
+            baseline_digest="",
+            probe_digest=hashlib.sha256(r_nm.stdout.encode("utf-8", errors="replace")).hexdigest(),
+            control_digest="",
+            diff_score=diff["diff_score"],
+            repro_ok=repro_ok,
+            fresh_context=True,
+            verdict=new_status,
+            notes=diff["verdict"],
+        )
+        return {
+            "finding_id": finding_id,
+            "status": new_status,
+            "confidence_score": conf,
+            "confidence_breakdown": brk,
+            "evidence_gate_ok": gate_ok,
+            "missing_evidence": missing,
+            "differential": diff,
+            "bundle": bundle,
+        }
+
     def verify_finding(
         self,
         finding_id: str,
@@ -312,6 +475,15 @@ class SecurityPipeline:
                 url_guess = tok
                 break
         if not url_guess:
+            tools_seen = [str(t).lower() for t in (finding.get("tools_seen") or [])]
+            is_nmap = "nmap" in tools_seen or repro.strip().lower().startswith("nmap")
+            if is_nmap:
+                return self._verify_nmap_finding(
+                    finding,
+                    pre_conf=pre_conf,
+                    capture_screenshot=capture_screenshot,
+                    is_retest=is_retest,
+                )
             raise ValueError(f"No HTTP URL found in repro_command for {finding_id}")
         self._assert_in_scope(url_guess)
 

@@ -64,3 +64,51 @@ def test_unreachable_target_returns_inconclusive_and_preserves_state(tmp_path: P
             assert stored_after["status"] == "VERIFIED"
     finally:
         db.close()
+
+
+def test_verify_nmap_finding_uses_structured_host_port(tmp_path: Path, fake_guest) -> None:
+    db = SecurityDB(tmp_path / "sec.db")
+    sg = _make_scope(tmp_path)
+    pipe = SecurityPipeline(fake_guest, db, sg, tmp_path / "poc")
+
+    nmap_xml_vuln = (
+        '<nmaprun version="7.993"><host><status state="up"/><address addr="127.0.0.1"/>'
+        '<ports><port protocol="tcp" portid="8080"><state state="open"/>'
+        '<service name="http" product="Apache httpd" version="2.4.58"/></port></ports></host></nmaprun>'
+    )
+    nmap_xml_fixed = (
+        '<nmaprun version="7.993"><host><status state="up"/><address addr="127.0.0.1"/>'
+        '<ports><port protocol="tcp" portid="8080"><state state="open"/>'
+        '<service name="http" product="Apache httpd" version="2.4.62"/></port></ports></host></nmaprun>'
+    )
+
+    try:
+        # 1. Run parsed nmap scan -> registers finding with structured host/port
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(0, nmap_xml_vuln, "")
+        scan = pipe.run_parsed_scan("http://127.0.0.1:8080", tools=["nmap"])
+        assert scan["findings_count"] >= 1
+        f = db.list_findings()[0]
+        assert f["source_tool"] if "source_tool" in f else "nmap" in f["tools_seen"]
+        assert "http://" not in f["repro_command"]
+
+        # 2. Verify nmap finding reproduces -> VERIFIED (must NOT raise "No HTTP URL found")
+        ver = pipe.verify_finding(f["finding_id"])
+        assert ver["status"] == "VERIFIED"
+
+        # 3. Verify structured host/port are stored
+        stored = db.get_finding(f["finding_id"])
+        assert stored["details"].get("host") == "127.0.0.1"
+        assert int(stored["details"].get("port")) == 8080
+
+        # 4. Unreachable nmap (rc=1, empty output) -> INCONCLUSIVE, leaves VERIFIED intact
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(1, "", "host down")
+        ver_down = pipe.verify_finding(f["finding_id"])
+        assert ver_down["status"] == "INCONCLUSIVE"
+        assert db.get_finding(f["finding_id"])["status"] == "VERIFIED"
+
+        # 5. Patched Apache version -> REMEDIATED on retest
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(0, nmap_xml_fixed, "")
+        ret = pipe.retest_finding(f["finding_id"])
+        assert ret["status"] == "REMEDIATED" and ret["fixed"] is True
+    finally:
+        db.close()
