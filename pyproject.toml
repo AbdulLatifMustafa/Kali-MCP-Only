@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kali-mcp-only"
+version = "1.4.0"
+description = "Minimal standalone MCP server (44 tools) for Kali Linux Purple VirtualBox control."
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.20",
+    "pillow>=10.0",
+    "pydantic>=2.0",
+    "cryptography>=42.0",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+kali-mcp-only = "kali_computer_use.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

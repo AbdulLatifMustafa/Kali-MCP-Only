@@ -1,0 +1,15 @@
+{
+  "vm_name": "Kali-Linux-VM",
+  "vm_uuid": "",
+  "vboxmanage_path": "C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe",
+  "guest_channel": "guestcontrol",
+  "guest_username": "kali",
+  "guest_password_env": "KCU_GUEST_PASSWORD",
+  "guest_password_file": "",
+  "guest_display": ":0",
+  "guest_xauthority": "/home/kali/.Xauthority",
+  "default_permission_level": 3,
+  "command_timeout_sec": 30,
+  "command_max_output_bytes": 131072,
+  "data_dir": "data"
+}

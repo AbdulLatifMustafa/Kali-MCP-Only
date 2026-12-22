@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "kali-mcp-only": {
+      "command": "<PATH_TO_REPO>\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "kali_computer_use", "server"],
+      "env": {
+        "PYTHONPATH": "<PATH_TO_REPO>\\src",
+        "KALI_CU_CONFIG": "<PATH_TO_REPO>\\config\\config.json",
+        "KCU_GUEST_PASSWORD": "<SET_VIA_LOCAL_ENV_OR_PASSWORD_FILE>"
+      }
+    }
+  }
+}

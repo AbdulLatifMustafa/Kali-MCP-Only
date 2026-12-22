@@ -1,0 +1,30 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Kali-MCP-Only (do NOT share secrets or unauthorized targets).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Never post passwords, API keys, private keys, or unauthorized third-party targets."
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce (redacted)
+      placeholder: |
+        1. Run ...
+        2. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Windows 11, Python 3.12, VirtualBox 7.x, Kali 2026.x"
+    validations:
+      required: true

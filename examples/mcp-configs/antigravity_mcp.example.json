@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "kali-mcp-only": {
+      "command": "<PATH_TO_REPO>\\start_mcp_server.cmd",
+      "args": [],
+      "env": {
+        "KALI_CU_CONFIG": "<PATH_TO_REPO>\\config\\config.json"
+      }
+    }
+  }
+}
