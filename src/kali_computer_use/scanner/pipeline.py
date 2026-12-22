@@ -52,6 +52,59 @@ class SecurityPipeline:
         self.bundles_root = Path(bundles_root)
         self.screenshot_fn = screenshot_fn
 
+    @staticmethod
+    def _is_unhealthy_http_status(code: int) -> bool:
+        """Return True for transport failure (0), rate limiting (429), or server errors (5xx)."""
+        return code == 0 or code == 429 or (500 <= code <= 599)
+
+    def _original_baseline_status(self, target_id: str, path: str = "/") -> int | None:
+        row = self.db.fetch_one(
+            "SELECT status_mode FROM baseline_stats WHERE target_id=? AND path=?",
+            (target_id, path),
+        )
+        if row and row["status_mode"] and int(row["status_mode"]) > 0:
+            return int(row["status_mode"])
+        return None
+
+    def _inconclusive_result(
+        self,
+        finding: dict[str, Any],
+        *,
+        pre_conf: float,
+        reason: str,
+        notes: str,
+        base_digest: str = "",
+        probe_digest: str = "",
+        ctrl_digest: str = "",
+        status_triple: list[int] | None = None,
+    ) -> dict[str, Any]:
+        finding_id = finding["finding_id"]
+        self.db.record_verification_run(
+            finding_id,
+            baseline_digest=base_digest,
+            probe_digest=probe_digest,
+            control_digest=ctrl_digest,
+            diff_score=0.0,
+            repro_ok=False,
+            fresh_context=True,
+            verdict="INCONCLUSIVE",
+            notes=notes,
+        )
+        diff: dict[str, Any] = {"passed": None, "verdict": f"INCONCLUSIVE_{reason.upper()}", "diff_score": 0.0}
+        if status_triple is not None:
+            diff["status_triple"] = status_triple
+        return {
+            "finding_id": finding_id,
+            "status": "INCONCLUSIVE",
+            "reason": reason,
+            "confidence_score": pre_conf,
+            "confidence_breakdown": list(finding.get("confidence_breakdown") or []),
+            "evidence_gate_ok": False,
+            "missing_evidence": ["healthy_comparable_responses"],
+            "differential": diff,
+            "bundle": None,
+        }
+
     def _assert_in_scope(self, target_url: str) -> None:
         chk = self.scope.check_target(target_url)
         if not chk.allowed:
@@ -401,34 +454,40 @@ class SecurityPipeline:
         base_p, _, _ = self._curl_fetch(f"{base_url}/")
         ctrl_p, _, _ = self._curl_fetch(f"{base_url}/kcu_ctrl_{uuid.uuid4().hex[:8]}")
 
-        if probe_p["status_code"] == 0:
-            self.db.record_verification_run(
-                finding_id,
-                baseline_digest=base_p["normalized_body_sha256"],
+        triple = [base_p["status_code"], probe_p["status_code"], ctrl_p["status_code"]]
+        bad_roles = [
+            f"{role}={code}"
+            for role, code in (("probe", probe_p["status_code"]), ("baseline", base_p["status_code"]), ("control", ctrl_p["status_code"]))
+            if self._is_unhealthy_http_status(code)
+        ]
+        if bad_roles:
+            return self._inconclusive_result(
+                finding,
+                pre_conf=pre_conf,
+                reason="unhealthy_http_status",
+                notes=f"unhealthy status ({', '.join(bad_roles)})",
+                base_digest=base_p["normalized_body_sha256"],
                 probe_digest=probe_p["normalized_body_sha256"],
-                control_digest=ctrl_p["normalized_body_sha256"],
-                diff_score=0.0,
-                repro_ok=False,
-                fresh_context=True,
-                verdict="INCONCLUSIVE",
-                notes="target_unreachable (status_code=0)",
+                ctrl_digest=ctrl_p["normalized_body_sha256"],
+                status_triple=triple,
             )
-            return {
-                "finding_id": finding_id,
-                "status": "INCONCLUSIVE",
-                "reason": "target_unreachable",
-                "confidence_score": pre_conf,
-                "confidence_breakdown": list(finding.get("confidence_breakdown") or []),
-                "evidence_gate_ok": False,
-                "missing_evidence": ["target_response"],
-                "differential": {
-                    "passed": None,
-                    "verdict": "INCONCLUSIVE_UNREACHABLE",
-                    "diff_score": 0.0,
-                    "status_triple": [base_p["status_code"], probe_p["status_code"], ctrl_p["status_code"]],
-                },
-                "bundle": None,
-            }
+
+        if is_retest:
+            orig_status = self._original_baseline_status(finding["target_id"], parsed_url.path or "/")
+            if orig_status is None and (parsed_url.path or "/") != "/":
+                orig_status = self._original_baseline_status(finding["target_id"], "/")
+            if orig_status is not None and not self._is_unhealthy_http_status(orig_status):
+                if (probe_p["status_code"] // 100) != (orig_status // 100):
+                    return self._inconclusive_result(
+                        finding,
+                        pre_conf=pre_conf,
+                        reason="response_not_comparable",
+                        notes=f"retest status {probe_p['status_code']} not comparable to original baseline {orig_status}",
+                        base_digest=base_p["normalized_body_sha256"],
+                        probe_digest=probe_p["normalized_body_sha256"],
+                        ctrl_digest=ctrl_p["normalized_body_sha256"],
+                        status_triple=triple,
+                    )
 
         deterministic_proof = False
         repro_ok = False

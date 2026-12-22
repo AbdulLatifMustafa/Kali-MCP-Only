@@ -168,3 +168,86 @@ def test_evidence_gate_requires_real_request_and_valid_hash_chain(tmp_path: Path
         assert ver_tampered["status"] != "VERIFIED"
     finally:
         db.close()
+
+
+def test_verify_and_retest_inconclusive_on_429_5xx_or_bad_control_or_non_comparable(tmp_path: Path, fake_guest) -> None:
+    db = SecurityDB(tmp_path / "sec.db")
+    sg = _make_scope(tmp_path)
+    pipe = SecurityPipeline(fake_guest, db, sg, tmp_path / "poc")
+
+    try:
+        eid = db.ensure_engagement("e1")
+        tid = db.upsert_target(eid, "http://127.0.0.1:8080", "127.0.0.1", 8080)
+        fid_cookie, _ = db.upsert_finding(
+            target_id=tid, fingerprint_key="fp_ck502", category="cookie_missing_flags",
+            title="Cookie 'SID' missing flags", severity="MEDIUM", source_tool="curl",
+            repro_command="curl -sSi http://127.0.0.1:8080/",
+            details={"name": "SID"},
+        )
+        fid_hdr, _ = db.upsert_finding(
+            target_id=tid, fingerprint_key="fp_hdr502", category="missing_security_headers",
+            title="Missing security headers", severity="LOW", source_tool="curl",
+            repro_command="curl -sSi http://127.0.0.1:8080/",
+            details={"missing": ["content-security-policy"]},
+        )
+        db.update_finding_state(fid_cookie, status="VERIFIED", confidence_score=0.9, breakdown=["prior"])
+        db.update_finding_state(fid_hdr, status="VERIFIED", confidence_score=0.9, breakdown=["prior"])
+        # Record original healthy 200 baseline for comparability check
+        db.upsert_baseline_stat(
+            tid, "/", sample_count=3, median_ms=10.0, mad_ms=1.0, mean_ms=10.0, stddev_ms=1.0,
+            status_mode=200, norm_body_sha256="abc",
+        )
+
+        verbose_err = "> GET / HTTP/1.1\r\n> Host: 127.0.0.1:8080\r\n> \r\n"
+
+        # 1. 502 / 429 / 500 / 503 on probe MUST return INCONCLUSIVE for both cookie and header findings
+        for bad_code in (429, 500, 502, 503):
+            fake_guest.run_shell = lambda cmd, _c=bad_code, **kw: GuestExecResult(
+                0, f"HTTP/1.1 {_c} Error\r\n\r\nerror page", verbose_err
+            )
+            for fid in (fid_cookie, fid_hdr):
+                ver = pipe.verify_finding(fid)
+                assert ver["status"] == "INCONCLUSIVE", f"HTTP {bad_code} produced {ver['status']} for {fid}"
+                assert db.get_finding(fid)["status"] == "VERIFIED"
+                ret = pipe.retest_finding(fid)
+                assert ret["status"] == "INCONCLUSIVE" and ret["fixed"] is False
+                assert db.get_finding(fid)["status"] == "VERIFIED"
+
+        # 2. Healthy probe & baseline, but control request fails (status 0 or 502) -> INCONCLUSIVE
+        def bad_control_handler(cmd: str, **kw):
+            if "kcu_ctrl_" in cmd:
+                return GuestExecResult(7, "", "curl: (7) connection reset")
+            return GuestExecResult(
+                0, "HTTP/1.1 200 OK\r\nSet-Cookie: SID=1; path=/\r\n\r\n<html>ok</html>", verbose_err
+            )
+
+        fake_guest.run_shell = bad_control_handler
+        assert pipe.verify_finding(fid_cookie)["status"] == "INCONCLUSIVE"
+        assert db.get_finding(fid_cookie)["status"] == "VERIFIED"
+
+        # 3. Healthy probe & control, but baseline request returns 502 -> INCONCLUSIVE
+        calls = {"n": 0}
+
+        def bad_baseline_handler(cmd: str, **kw):
+            calls["n"] += 1
+            if "kcu_ctrl_" in cmd:
+                return GuestExecResult(0, "HTTP/1.1 404 Not Found\r\n\r\nnot found", verbose_err)
+            if calls["n"] % 2 == 0:
+                return GuestExecResult(0, "HTTP/1.1 502 Bad Gateway\r\n\r\nbad gw", verbose_err)
+            return GuestExecResult(
+                0, "HTTP/1.1 200 OK\r\nSet-Cookie: SID=1; path=/\r\n\r\n<html>ok</html>", verbose_err
+            )
+
+        fake_guest.run_shell = bad_baseline_handler
+        assert pipe.verify_finding(fid_cookie)["status"] == "INCONCLUSIVE"
+        assert db.get_finding(fid_cookie)["status"] == "VERIFIED"
+
+        # 4. Non-comparable status on retest (original baseline=200, retest returns 403) -> INCONCLUSIVE (not REMEDIATED!)
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
+            0, "HTTP/1.1 403 Forbidden\r\n\r\nblocked by waf", verbose_err
+        )
+        ret_waf = pipe.retest_finding(fid_cookie)
+        assert ret_waf["status"] == "INCONCLUSIVE" and ret_waf["fixed"] is False
+        assert db.get_finding(fid_cookie)["status"] == "VERIFIED"
+    finally:
+        db.close()
