@@ -156,6 +156,9 @@ class FakeGuestBridge:
         self.unicode_texts.append((text, press_enter))
         return GuestExecResult(0, "", "")
 
+    def copy_to(self, host_path: str, guest_path: str, **kwargs: Any) -> dict[str, Any]:
+        return {"direction": "host_to_guest", "host_path": host_path, "guest_path": guest_path, "size_bytes": 0, "sha256": ""}
+
 
 @pytest.fixture()
 def tmp_config(tmp_path: Path) -> AppConfig:

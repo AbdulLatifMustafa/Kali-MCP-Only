@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import os
+import secrets
 import shlex
+import tempfile
 from typing import Any
 
 from .guest_bridge import GuestBridge
@@ -92,27 +96,52 @@ class GuestOperations:
         return self._run_json(cmd)
 
     def write_file(self, path: str, content: str, append: bool = False, create_parents: bool = True) -> dict[str, Any]:
-        content_b64 = base64.b64encode(content.encode("utf-8")).decode("ascii")
-        py = (
-            "import base64, json, os, sys\n"
-            "p = os.path.expanduser(sys.argv[1])\n"
-            "mode = 'ab' if sys.argv[2] == '1' else 'wb'\n"
-            "mkp = sys.argv[3] == '1'\n"
-            "data = base64.b64decode(sys.stdin.read().strip())\n"
-            "if mkp:\n"
-            "    parent = os.path.dirname(os.path.abspath(p))\n"
-            "    if parent: os.makedirs(parent, exist_ok=True)\n"
-            "with open(p, mode) as fh:\n"
-            "    fh.write(data)\n"
-            "print(json.dumps({'path': os.path.abspath(p), 'bytes_written': len(data), 'append': mode == 'ab', 'total_size': os.path.getsize(p)}))\n"
-        )
-        py_b64 = base64.b64encode(py.encode("utf-8")).decode("ascii")
-        cmd = (
-            f"printf '%s' '{content_b64}' | "
-            f"python3 -c \"$(printf '%s' '{py_b64}' | base64 -d)\" "
-            f"{shlex.quote(path)} {'1' if append else '0'} {'1' if create_parents else '0'}"
-        )
-        return self._run_json(cmd)
+        """Write text safely via a short-lived local temp file + copy_to (never on command line)."""
+        data = content.encode("utf-8")
+        stage_guest = f"/tmp/.kcu_write_{secrets.token_hex(8)}"
+        fd, local_tmp = tempfile.mkstemp(prefix="kcu_wf_")
+        try:
+            try:
+                os.chmod(local_tmp, 0o600)
+            except OSError as exc:
+                logging.getLogger(__name__).debug("chmod 0o600 skipped on temp write file: %s", exc)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            self.guest.copy_to(local_tmp, stage_guest)
+            py = (
+                "import json, os, shutil, sys\n"
+                "src, p = sys.argv[1], os.path.expanduser(sys.argv[2])\n"
+                "append = sys.argv[3] == '1'\n"
+                "mkp = sys.argv[4] == '1'\n"
+                "try:\n"
+                "    if mkp:\n"
+                "        parent = os.path.dirname(os.path.abspath(p))\n"
+                "        if parent: os.makedirs(parent, exist_ok=True)\n"
+                "    size = os.path.getsize(src)\n"
+                "    if append:\n"
+                "        with open(src, 'rb') as rf, open(p, 'ab') as wf:\n"
+                "            shutil.copyfileobj(rf, wf)\n"
+                "    else:\n"
+                "        shutil.copyfile(src, p)\n"
+                "    print(json.dumps({'path': os.path.abspath(p), 'bytes_written': size, 'append': append, 'total_size': os.path.getsize(p)}))\n"
+                "finally:\n"
+                "    try:\n"
+                "        os.remove(src)\n"
+                "    except OSError:\n"
+                "        pass\n"
+            )
+            py_b64 = base64.b64encode(py.encode("utf-8")).decode("ascii")
+            cmd = (
+                f"python3 -c \"$(printf '%s' '{py_b64}' | base64 -d)\" "
+                f"{shlex.quote(stage_guest)} {shlex.quote(path)} "
+                f"{'1' if append else '0'} {'1' if create_parents else '0'}"
+            )
+            return self._run_json(cmd)
+        finally:
+            try:
+                os.remove(local_tmp)
+            except OSError as exc:
+                logging.getLogger(__name__).debug("Failed removing temp write file %s: %s", local_tmp, exc)
 
     def search_files(self, path: str, pattern: str, max_results: int = 100, content_search: bool = False) -> dict[str, Any]:
         limit = max(1, min(int(max_results), 500))

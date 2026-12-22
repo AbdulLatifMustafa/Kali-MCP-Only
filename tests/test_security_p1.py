@@ -91,3 +91,42 @@ def test_kali_read_file_and_search_accept_approval_id(tmp_config, session_mgr, f
     session_mgr.state.decide_approval(aid, approve=True)
     r_ok = json.loads(_content(asyncio.run(srv.call_tool("kali_read_file", {"path": "/etc/shadow", "approval_id": aid})))[0].text)
     assert r_ok["ok"] is True
+
+
+def test_write_file_transfers_50kb_and_1mb_via_temp_file(fake_guest) -> None:
+    import hashlib
+
+    from kali_computer_use.guest_ops import GuestOperations
+
+    ops = GuestOperations(fake_guest)
+    transferred: list[tuple[Path, str, bytes]] = []
+
+    def fake_copy_to(host_path: str, guest_path: str, **kw):
+        p = Path(host_path)
+        data = p.read_bytes()
+        transferred.append((p, guest_path, data))
+        return {"direction": "host_to_guest", "host_path": host_path, "guest_path": guest_path, "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    fake_guest.copy_to = fake_copy_to
+
+    for size_bytes in (50 * 1024, 1024 * 1024):
+        transferred.clear()
+        fake_guest.commands.clear()
+        payload = ("A1b2C3d4" * (size_bytes // 8 + 1))[:size_bytes]
+        expected_bytes = payload.encode("utf-8")
+
+        def fake_shell(cmd: str, _sz=size_bytes, **kw):
+            fake_guest.commands.append((cmd, kw.get("with_gui_env", False)))
+            assert len(cmd) < 4096, f"write_file command line too large ({len(cmd)} bytes) — content passed on argv!"
+            return GuestExecResult(0, json.dumps({"path": "/tmp/big.txt", "bytes_written": _sz, "append": False, "total_size": _sz}), "")
+
+        fake_guest.run_shell = fake_shell
+        res = ops.write_file("/tmp/big.txt", payload, append=False, create_parents=True)
+        assert res["bytes_written"] == size_bytes
+        assert len(transferred) == 1
+        local_tmp, guest_tmp, copied_bytes = transferred[0]
+        assert copied_bytes == expected_bytes
+        # Local temp file must be deleted after transfer
+        assert not local_tmp.exists()
+        # Guest staging file must be referenced for move/cleanup
+        assert any(guest_tmp in c for c, _ in fake_guest.commands)
