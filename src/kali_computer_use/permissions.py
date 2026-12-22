@@ -582,6 +582,7 @@ class PermissionManager:
                     if _TERMINAL_TITLE_RE.search(ident):
                         focus_target_terminal = True
                 elif stype in ("type_text", "press_key", "hotkey"):
+                    prior_focus_changed = focus_changed
                     if stype == "type_text" and _has_non_ascii_text(str(step.get("text", ""))):
                         required_level, sensitive_reason = 4, "batch type_text: Unicode typing uses X11 clipboard paste"
                         break
@@ -603,7 +604,7 @@ class PermissionManager:
                     if focus_target_terminal:
                         required_level, sensitive_reason = 4, f"batch {stype} after focusing terminal"
                         break
-                    if focus_changed and stype != "hotkey":
+                    if prior_focus_changed:
                         required_level, sensitive_reason = 4, f"batch {stype} after window change (target unverified)"
                         break
                     need_l4, why = self._check_active_window_for_input(f"batch {stype}")

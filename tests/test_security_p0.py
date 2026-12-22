@@ -741,6 +741,7 @@ def test_default_permission_level_is_1_and_indirect_exec_hotkeys_require_level4(
         ("kali_press_key", {"key": "ctrl+v"}),
         ("kali_run_batch", {"steps": [{"type": "hotkey", "keys": ["ctrl", "alt", "t"]}]}),
         ("kali_run_batch", {"steps": [{"type": "mouse_click", "x": 10, "y": 10}, {"type": "type_text", "text": "id"}]}),
+        ("kali_run_batch", {"steps": [{"type": "mouse_click", "x": 10, "y": 10}, {"type": "hotkey", "keys": ["ctrl", "l"]}]}),
         ("kali_run_batch", {"steps": [{"type": "hotkey", "keys": ["ctrl", "l"]}, {"type": "type_text", "text": "javascript:alert(1)"}]}),
     ]
     for tool, params in dangerous_inputs:
