@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -98,35 +99,31 @@ _SENSITIVE_WRITE_PREFIXES = (
     "/var/spool/cron/",
 )
 
-# Patterns indicating Level 4 sensitive / destructive / irreversible operations.
-# Routine read-only queries (e.g. `apt update/search/list`, `systemctl status`, `sudo -l`) stay Level 3.
-_SENSITIVE_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(?:^|[;&|`\n]|\$\()\s*(?:sudo\s+)?(?:/usr/bin/|/bin/)?rm\s+"), "file deletion (rm)"),
-    (re.compile(r"(?:^|[;&|`\n]|\$\()\s*(?:sudo\s+)?(?:/usr/bin/|/bin/)?(?:rmdir|shred|unlink)(?=\s|$)"), "file deletion"),
-    (re.compile(r"\bfind\b[^\n;&|]*\s-delete\b"), "file deletion (find -delete)"),
-    (re.compile(r"\b(?:ba|z)?sh\s+-[a-z]*c\s+[\"']?(?:[^\n\"']*\s)?(?:/usr/bin/|/bin/)?rm\s+"), "wrapped shell deletion (sh -c rm)"),
-    (re.compile(r"\b(mkfs|fdisk|parted|dd\s+if=|wipefs)\b"), "disk/filesystem modification"),
-    (re.compile(r"\b(apt|apt-get|dpkg|pip|pip3|npm|snap)\s+(install|remove|purge|upgrade|full-upgrade|dist-upgrade|autoremove|update)\b"), "package management"),
-    (re.compile(r"\b(chmod|chown|chgrp|setfacl|usermod|useradd|userdel|groupmod|passwd|visudo)\b"), "permission or account change"),
-    # Firewall/network changes are Level 4; read-only inspection (`iptables -L`, `ufw status`,
-    # `nft list ruleset`, `firewall-cmd --list-all`) stays Level 3 and must not create false approvals.
-    (re.compile(
-        r"\b(?:"
-        r"iptables\b[^\n|;&]*(?:\s(?-i:-[FX])\b|\s--(?:flush|delete-chain)\b|\s(?-i:-P)\s+\w+\s+(?:DROP|ACCEPT|REJECT)\b|\s(?-i:-[ADIRN])\b|\s--(?:append|delete|insert|replace|new-chain)\b)|"
-        r"nft\b[^\n|;&]*(?:\s(?:flush|delete|add|insert|replace|create|destroy)\b|\s(?:-f|--file)\b)|"
-        r"ufw\s+(?:disable|enable|allow|deny|reject|limit|delete|insert|reset|reload)\b|"
-        r"firewall-cmd\b[^\n|;&]*(?:--(?:add|remove|panic|set|change)\b|--(?:reload|complete-reload)\b)|"
-        r"ip\s+link\s+set\b|ip\s+route\s+(?:add|del|delete|replace)\b|nmcli\s+con(?:nection)?\s+(?:mod|modify|del|delete|add|up|down)\b"
-        r")",
-        re.I,
-    ), "firewall/network configuration"),
-    (re.compile(r"\b(systemctl|service)\s+(enable|disable|stop|restart|mask|reload)\b"), "system service modification"),
-    (re.compile(r"(?:^|[;&|`\n]|\$\()\s*(?:sudo\s+)?(?:/usr/sbin/|/sbin/)?(?:shutdown|reboot|poweroff|halt|init\s+[06])(?=\s|$|[;&|`)\n])"), "VM power/reboot action"),
-    (re.compile(r"\bsudo\b(?!\s+(-l|-n\s+true|-v|--list)\b)"), "privilege escalation (sudo)"),
-    (re.compile(r"\b(crontab\s+-[er]|sysctl\s+-w)\b"), "system configuration modification"),
-    (re.compile(r"\btee\s+/etc/|>\s*/etc/"), "writing to /etc/"),
-    (re.compile(r"\bcurl\b.*\|\s*(sh|bash)|\bwget\b.*\|\s*(sh|bash)"), "remote script execution"),
-]
+# Strict read-only command allowlist (fail-closed: anything not matched requires Level 4 approval).
+# Using an allowlist avoids blacklist bypasses such as `find -exec rm`, `xargs rm`,
+# `python -c shutil.rmtree`, `cp x /etc/shadow`, `truncate`, shell wrappers, etc.
+_SAFE_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/sbin", "/usr/sbin"})
+
+_READ_ONLY_SIMPLE_CMDS = frozenset({
+    "whoami", "id", "uname", "hostname", "pwd", "date", "uptime", "arch", "nproc",
+    "ls", "stat", "file", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep",
+    "echo", "df", "du", "free", "ps", "ss", "which", "readlink", "realpath",
+    "basename", "dirname", "true", "false",
+})
+
+_APT_READ_ONLY = frozenset({"list", "search", "show", "policy", "depends", "rdepends"})
+_SYSTEMCTL_READ_ONLY = frozenset({
+    "status", "is-active", "is-enabled", "is-failed", "show",
+    "list-units", "list-unit-files",
+})
+_DPKG_READ_ONLY = frozenset({"-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search"})
+_IPTABLES_SAFE_FLAGS = frozenset({"-L", "--list", "-S", "--list-rules"})
+_IPTABLES_UNSAFE_FLAGS = frozenset({
+    "-F", "--flush", "-X", "--delete-chain", "-A", "--append", "-D", "--delete",
+    "-I", "--insert", "-R", "--replace", "-N", "--new-chain", "-P", "--policy",
+    "-Z", "--zero", "-E", "--rename-chain",
+})
+_IP_MUTATING_VERBS = frozenset({"add", "del", "delete", "set", "replace", "change", "flush", "append"})
 
 # Dangerous application launch patterns (exact command name)
 _SENSITIVE_APP_RE = re.compile(
@@ -153,12 +150,136 @@ class PermissionDeniedError(PermissionError):
         self.decision = decision
 
 
+def _has_shell_metachar(command: str) -> str | None:
+    """Detect unquoted chaining, redirection, newline, or command substitution."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and not in_single:
+            return "shell escape character"
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if in_single:
+            i += 1
+            continue
+        if ch in ("\n", "\r"):
+            return "newline in command"
+        if ch == "`":
+            return "command substitution (backtick)"
+        if ch == "$" and i + 1 < n and command[i + 1] in ("(", "{"):
+            return "shell expansion/substitution"
+        if not in_double and ch in (";", "|", "&", ">", "<", "(", ")"):
+            return f"shell control operator ({ch})"
+        i += 1
+    if in_single or in_double:
+        return "unterminated quote"
+    return None
+
+
+def _is_read_only_allowlisted(tokens: list[str]) -> tuple[bool, str | None]:
+    raw_exe = tokens[0]
+    if "/" in raw_exe:
+        dir_part, exe = raw_exe.rsplit("/", 1)
+    else:
+        dir_part, exe = "", raw_exe
+    if dir_part not in _SAFE_BIN_DIRS:
+        return False, f"non-standard executable path ({raw_exe})"
+    exe_low = exe.lower()
+    args = tokens[1:]
+
+    if exe_low in _READ_ONLY_SIMPLE_CMDS:
+        return True, None
+
+    if exe_low in ("apt", "apt-cache"):
+        if args and args[0].lower() in _APT_READ_ONLY:
+            return True, None
+        return False, f"apt subcommand not in read-only allowlist ({args[0] if args else 'none'})"
+
+    if exe_low == "dpkg":
+        if args and args[0] in _DPKG_READ_ONLY:
+            return True, None
+        return False, "dpkg flags not in read-only allowlist"
+
+    if exe_low == "systemctl":
+        if args and args[0].lower() in _SYSTEMCTL_READ_ONLY:
+            return True, None
+        return False, f"systemctl subcommand not in read-only allowlist ({args[0] if args else 'none'})"
+
+    if exe_low == "service":
+        if len(args) == 2 and args[1].lower() == "status":
+            return True, None
+        return False, "service action not in read-only allowlist"
+
+    if exe_low == "sudo":
+        if args in (["-l"], ["--list"], ["-v"], ["-n", "true"]):
+            return True, None
+        return False, "privilege escalation (sudo)"
+
+    if exe_low in ("iptables", "ip6tables"):
+        if any(a in _IPTABLES_UNSAFE_FLAGS for a in args):
+            return False, "firewall/network configuration"
+        if any(a in _IPTABLES_SAFE_FLAGS for a in args):
+            return True, None
+        return False, "iptables flags not in read-only allowlist"
+
+    if exe_low == "ufw":
+        if args and args[0].lower() == "status":
+            return True, None
+        return False, "firewall/network configuration (ufw)"
+
+    if exe_low == "nft":
+        if args and args[0].lower() == "list":
+            return True, None
+        return False, "firewall/network configuration (nft)"
+
+    if exe_low == "firewall-cmd":
+        if args and all(
+            a.startswith(("--list-", "--get-", "--state", "--zone="))
+            for a in args
+        ):
+            return True, None
+        return False, "firewall/network configuration (firewall-cmd)"
+
+    if exe_low == "ip":
+        if args and args[0].lower() in ("addr", "address", "a", "route", "r", "link", "neigh", "rule"):
+            if any(a.lower() in _IP_MUTATING_VERBS for a in args[1:]):
+                return False, "network configuration (ip)"
+            return True, None
+        return False, "ip subcommand not in read-only allowlist"
+
+    return False, f"command '{exe}' is not in the read-only allowlist"
+
+
 def classify_command(command: str) -> tuple[int, str | None]:
-    """Return (required_level, sensitive_reason) for a shell command."""
-    for pattern, reason in _SENSITIVE_COMMAND_PATTERNS:
-        if pattern.search(command):
-            return 4, reason
-    return 3, None
+    """Return (required_level, sensitive_reason) using a strict read-only allowlist.
+
+    Fails closed: anything outside the small read-only allowlist requires Level 4 approval.
+    """
+    stripped = (command or "").strip()
+    if not stripped:
+        return 4, "empty command"
+    meta_err = _has_shell_metachar(stripped)
+    if meta_err:
+        return 4, f"command requires Level 4 approval ({meta_err})"
+    try:
+        tokens = shlex.split(stripped, posix=True)
+    except ValueError as exc:
+        return 4, f"unparseable command ({exc})"
+    if not tokens:
+        return 4, "empty command"
+    allowed, reason = _is_read_only_allowlisted(tokens)
+    if allowed:
+        return 3, None
+    return 4, reason or "command not in read-only allowlist"
 
 
 def classify_write_path(path: str) -> tuple[int, str | None]:

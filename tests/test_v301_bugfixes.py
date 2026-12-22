@@ -121,8 +121,8 @@ def test_red_team_level4_and_path_traversal_fixes() -> None:
     assert classify_write_path("/home/kali/../../etc/passwd")[0] == 4
     assert classify_write_path("/home/kali/ok.txt")[0] == 3
 
-    # Absolute-path rm, find -delete, and sh -c rm must escalate to Level 4
+    # Absolute-path rm, find -delete, sh -c rm, and non-allowlisted python3 -c must escalate to Level 4
     assert classify_command("/bin/rm -rf /tmp/x")[0] == 4
     assert classify_command("find /tmp -delete")[0] == 4
     assert classify_command('bash -c "rm -rf /tmp/x"')[0] == 4
-    assert classify_command('python3 -c "httpd.shutdown()"')[0] == 3
+    assert classify_command('python3 -c "httpd.shutdown()"')[0] == 4

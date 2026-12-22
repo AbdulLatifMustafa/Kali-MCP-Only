@@ -148,6 +148,35 @@ class SessionManager:
     ) -> tuple[T, dict[str, Any]]:
         """Enforce E-Stop, Pause, Permissions, and Audit Logging around every tool call."""
         t0 = time.perf_counter()
+
+        # Scope pre-filter runs BEFORE permission evaluation so out-of-scope commands
+        # are rejected immediately without minting human approval requests.
+        if self.scope.enabled and tool_name in ("kali_execute_command", "kali_run_batch"):
+            cmds: list[str] = []
+            if tool_name == "kali_execute_command":
+                cmds.append(str(params.get("command", "")))
+            elif tool_name == "kali_run_batch":
+                for st in params.get("steps") or []:
+                    if isinstance(st, dict) and str(st.get("type", "")).lower() == "command":
+                        cmds.append(str(st.get("command", "")))
+            for cmd_s in cmds:
+                s_chk = self.scope.check_command(cmd_s)
+                if not s_chk.allowed:
+                    dur = (time.perf_counter() - t0) * 1000.0
+                    msg = f"Hard Scope Guard blocked out-of-scope target: {s_chk.reason}"
+                    self.audit.log(
+                        tool_name=tool_name,
+                        target_vm=self._target_vm,
+                        permission_level=4,
+                        approval_status="blocked_by_scope",
+                        parameters=params,
+                        result="blocked",
+                        duration_ms=dur,
+                        error=msg,
+                    )
+                    _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                    raise ValueError(msg)
+
         eval_params = auth_params if auth_params is not None else params
         decision = self.permissions.evaluate(tool_name, eval_params, approval_id=approval_id)
 
@@ -167,8 +196,8 @@ class SessionManager:
             _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=decision.reason)
             raise PermissionDeniedError(decision)
 
-        # Hard Scope Guard check + guest nftables enforcement before any command runs
-        # (regex pre-filter is defense-in-depth only; nftables in guest is the boundary)
+        # Enforce guest nftables egress boundary BEFORE any command/scan runs
+        # (regex pre-filter above is defense-in-depth only; nftables in guest is the boundary)
         if self.scope.enabled and tool_name in (
             "kali_execute_command",
             "kali_run_batch",
@@ -177,31 +206,6 @@ class SessionManager:
             "kali_retest_finding",
             "kali_team_run",
         ):
-            cmds: list[str] = []
-            if tool_name == "kali_execute_command":
-                cmds.append(str(params.get("command", "")))
-            elif tool_name == "kali_run_batch":
-                for st in params.get("steps") or []:
-                    if isinstance(st, dict) and str(st.get("type", "")).lower() == "command":
-                        cmds.append(str(st.get("command", "")))
-            for cmd_s in cmds:
-                s_chk = self.scope.check_command(cmd_s)
-                if not s_chk.allowed:
-                    dur = (time.perf_counter() - t0) * 1000.0
-                    msg = f"Hard Scope Guard blocked out-of-scope target: {s_chk.reason}"
-                    self.audit.log(
-                        tool_name=tool_name,
-                        target_vm=self._target_vm,
-                        permission_level=decision.required_level,
-                        approval_status="blocked_by_scope",
-                        parameters=params,
-                        result="blocked",
-                        duration_ms=dur,
-                        error=msg,
-                    )
-                    _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=msg)
-                    raise ValueError(msg)
-
             nft_ok, nft_msg = self.scope.ensure_guest_nftables(self.guest)
             if not nft_ok:
                 dur = (time.perf_counter() - t0) * 1000.0

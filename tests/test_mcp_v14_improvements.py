@@ -51,14 +51,20 @@ def test_guest_bridge_recovers_exact_exit_code_despite_vbox_offset() -> None:
 
 def test_level4_filter_no_false_positive_on_code_methods() -> None:
     safe_cmds = [
-        "python3 -c 'httpd.shutdown()'",
-        "python3 -c 'srv.reboot(); os.unlink(\"x\")'",
         "echo 'do not run shutdown or reboot here'",
         "grep shutdown /var/log/syslog",
-        "curl -s http://127.0.0.1:8080/shutdown",
     ]
     for cmd in safe_cmds:
         assert classify_command(cmd)[0] == 3, f"False positive Level 4 on: {cmd}"
+
+    # Under the strict read-only allowlist, arbitrary python3/curl require Level 4 approval
+    allowlist_blocked = [
+        "python3 -c 'httpd.shutdown()'",
+        "python3 -c 'srv.reboot(); os.unlink(\"x\")'",
+        "curl -s http://127.0.0.1:8080/shutdown",
+    ]
+    for cmd in allowlist_blocked:
+        assert classify_command(cmd)[0] == 4, f"Expected Level 4 under allowlist for: {cmd}"
 
     dangerous_cmds = [
         "shutdown -h now",

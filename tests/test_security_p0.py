@@ -190,3 +190,54 @@ def test_scope_enforces_nftables_in_guest_before_command(tmp_config, session_mgr
     assert len(calls) >= 2
     assert "nft" in calls[0] and "kcu_scope" in calls[0]
     assert "ls -la /tmp" in calls[-1]
+
+
+def test_command_allowlist_requires_level4_for_bypasses() -> None:
+    from kali_computer_use.permissions import classify_command
+
+    # Previously missed blacklist bypasses and anything non-read-only MUST require Level 4
+    must_be_level4 = [
+        "find /tmp -exec rm {} +",
+        "find /tmp -name '*.log' | xargs rm",
+        "echo /tmp/x | xargs rm -f",
+        "python -c 'import shutil; shutil.rmtree(\"/tmp/x\")'",
+        "python3 -c 'import shutil; shutil.rmtree(\"/tmp/x\")'",
+        "cp /tmp/x /etc/shadow",
+        "truncate -s 0 /var/log/auth.log",
+        "mv /tmp/a /tmp/b",
+        "touch /tmp/new",
+        "echo pwned > /etc/crontab",
+        "ls /tmp; rm -rf /home",
+        "ls $(whoami)",
+        "env rm -rf /tmp/x",
+        "sed -i 's/a/b/' /etc/hosts",
+        "awk 'BEGIN {system(\"id\")}'",
+        "curl -s http://127.0.0.1:8080/shutdown",
+        "iptables -t nat -F",
+        "nft delete table inet kcu_scope",
+        "",
+    ]
+    for cmd in must_be_level4:
+        lvl, reason = classify_command(cmd)
+        assert lvl == 4, f"Expected Level 4 for {cmd!r}, got Level {lvl} ({reason})"
+
+    # Small read-only allowlist stays Level 3
+    must_be_level3 = [
+        "ls -la /tmp",
+        "whoami",
+        "uname -a",
+        "cat /etc/hostname",
+        "grep shutdown /var/log/syslog",
+        "echo 'do not run shutdown or reboot here'",
+        "apt list --installed",
+        "apt search nmap",
+        "systemctl status ssh",
+        "sudo -l",
+        "iptables -L -n",
+        "ufw status verbose",
+        "nft list ruleset",
+        "firewall-cmd --list-all",
+    ]
+    for cmd in must_be_level3:
+        lvl, reason = classify_command(cmd)
+        assert lvl == 3, f"Expected Level 3 for {cmd!r}, got Level {lvl} ({reason})"
