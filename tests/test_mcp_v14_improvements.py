@@ -130,6 +130,7 @@ def test_copy_from_and_copy_to_invoke_vboxmanage(tmp_path: Path) -> None:
 
 def test_run_batch_executes_and_enforces_level4(tmp_config, session_mgr, fake_guest) -> None:
     session_mgr.state.set_permission_level(3)
+    session_mgr.permissions.active_window_fn = lambda: {"window_id": "5100", "title": "Mozilla Firefox", "process": "firefox-esr"}
     server, _ = build_server(tmp_config, session_manager=session_mgr)
 
     # Normal batch runs in one round-trip

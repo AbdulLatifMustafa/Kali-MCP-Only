@@ -6,7 +6,7 @@ import posixpath
 import re
 import shlex
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .state import ControlStateStore, compute_params_sha256
 
@@ -292,11 +292,65 @@ def classify_write_path(path: str) -> tuple[int, str | None]:
     return 3, None
 
 
+_TERMINAL_PROCESS_NAMES = frozenset({
+    "qterminal", "terminal", "xfce4-terminal", "gnome-terminal", "gnome-terminal-server",
+    "mate-terminal", "lxterminal", "xterm", "uxterm", "konsole", "alacritty", "kitty",
+    "terminator", "urxvt", "rxvt", "tilix", "wezterm", "st", "foot", "eterm", "sakura",
+    "terminology", "guake", "yakuake", "tilda", "cool-retro-term", "bash", "zsh", "sh",
+    "fish", "tmux", "screen",
+})
+_TERMINAL_TITLE_RE = re.compile(
+    r"\b(?:qterminal|terminal|xfce4-terminal|gnome-terminal|xterm|konsole|alacritty|kitty|terminator|tilix|bash|zsh|tmux|console|shell)\b|(?:root|kali)@",
+    re.IGNORECASE,
+)
+
+
+def is_terminal_or_unknown_window(info: dict[str, Any] | None) -> tuple[bool, str | None]:
+    """Return (requires_level4, reason) for keyboard/paste targeting a window.
+
+    Fails closed: if window info is missing, errored, or unidentified, returns (True, reason).
+    """
+    if not isinstance(info, dict):
+        return True, "focused window could not be identified"
+    if info.get("error"):
+        return True, f"focused window lookup error ({info['error']})"
+    proc = str(info.get("process") or "").strip().lower()
+    title = str(info.get("title") or "").strip()
+    win_id = info.get("window_id")
+    if not proc and not title:
+        return True, "focused window could not be identified (empty process/title)"
+    if not win_id and not proc:
+        return True, "focused window could not be identified (no window_id)"
+    proc_base = proc.rsplit("/", 1)[-1]
+    if proc_base in _TERMINAL_PROCESS_NAMES or any(t in proc_base for t in ("terminal", "xterm", "konsole", "alacritty", "kitty", "urxvt", "tilix")):
+        return True, f"focused window is a terminal ({proc or title})"
+    if title and _TERMINAL_TITLE_RE.search(title):
+        return True, f"focused window appears to be a terminal ({title})"
+    return False, None
+
+
 class PermissionManager:
     """Enforces Levels 1-4 and explicit human approval gates."""
 
-    def __init__(self, state_store: ControlStateStore) -> None:
+    def __init__(
+        self,
+        state_store: ControlStateStore,
+        active_window_fn: Callable[[], dict[str, Any] | None] | None = None,
+    ) -> None:
         self.state_store = state_store
+        self.active_window_fn = active_window_fn
+
+    def _check_active_window_for_input(self, action_label: str) -> tuple[bool, str | None]:
+        if self.active_window_fn is None:
+            return True, f"{action_label}: focused window cannot be verified (fail-closed)"
+        try:
+            info = self.active_window_fn()
+        except Exception as exc:
+            return True, f"{action_label}: focused window check failed ({exc})"
+        is_term_or_unk, why = is_terminal_or_unknown_window(info)
+        if is_term_or_unk:
+            return True, f"{action_label}: {why}"
+        return False, None
 
     def evaluate(
         self,
@@ -330,7 +384,19 @@ class PermissionManager:
         elif tool_name == "kali_copy_to":
             target_path = str(params.get("guest_path", ""))
             required_level, sensitive_reason = classify_write_path(target_path)
+        elif tool_name in ("kali_type_text", "kali_press_key", "kali_hotkey"):
+            need_l4, why = self._check_active_window_for_input(tool_name)
+            if need_l4:
+                required_level, sensitive_reason = 4, why
+        elif tool_name in ("kali_mouse_click", "kali_mouse_double_click", "kali_mouse_drag"):
+            btn = str(params.get("button", "left")).strip().lower()
+            if btn in ("middle", "right"):
+                need_l4, why = self._check_active_window_for_input(f"{tool_name} ({btn} click/paste)")
+                if need_l4:
+                    required_level, sensitive_reason = 4, why
         elif tool_name == "kali_run_batch":
+            focus_changed = False
+            focus_target_terminal = False
             for step in params.get("steps") or []:
                 if not isinstance(step, dict):
                     continue
@@ -345,6 +411,25 @@ class PermissionManager:
                     app_base = app.rsplit("/", 1)[-1]
                     if _SENSITIVE_APP_RE.match(app_base):
                         required_level, sensitive_reason = 4, f"batch sensitive application launch ({app})"
+                        break
+                    focus_changed = True
+                    if app_base.lower() in _TERMINAL_PROCESS_NAMES or _TERMINAL_TITLE_RE.search(app_base):
+                        focus_target_terminal = True
+                elif stype == "focus_window":
+                    ident = str(step.get("window_identifier", "")).strip()
+                    focus_changed = True
+                    if _TERMINAL_TITLE_RE.search(ident):
+                        focus_target_terminal = True
+                elif stype in ("type_text", "press_key", "hotkey"):
+                    if focus_target_terminal:
+                        required_level, sensitive_reason = 4, f"batch {stype} after focusing terminal"
+                        break
+                    if focus_changed:
+                        required_level, sensitive_reason = 4, f"batch {stype} after window change (target unverified)"
+                        break
+                    need_l4, why = self._check_active_window_for_input(f"batch {stype}")
+                    if need_l4:
+                        required_level, sensitive_reason = 4, why
                         break
         elif tool_name == "kali_open_application":
             app = str(params.get("application", "")).strip()

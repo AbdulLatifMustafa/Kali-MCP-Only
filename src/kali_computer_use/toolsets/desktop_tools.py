@@ -241,17 +241,19 @@ class DesktopToolset(BaseToolRegistrar):
             return self.guarded_call("kali_mouse_move", {"x": x, "y": y}, lambda: mgr.inputs.move_mouse(x, y), is_input_action=True)
 
         @server.tool(name="kali_mouse_click", description="Click inside Kali VM at X/Y ('left', 'right', or 'middle').")
-        def kali_mouse_click(x: int, y: int, button: Literal["left", "right", "middle"] = "left", clicks: int = 1) -> str:
+        def kali_mouse_click(x: int, y: int, button: Literal["left", "right", "middle"] = "left", clicks: int = 1, approval_id: str | None = None) -> str:
             return self.guarded_call(
                 "kali_mouse_click", {"x": x, "y": y, "button": button, "clicks": clicks},
-                lambda: mgr.inputs.click(x, y, button=button, clicks=clicks), is_input_action=True,
+                lambda: mgr.inputs.click(x, y, button=button, clicks=clicks),
+                approval_id=approval_id, is_input_action=True,
             )
 
         @server.tool(name="kali_mouse_double_click", description="Double-click inside Kali VM at absolute X/Y coordinates.")
-        def kali_mouse_double_click(x: int, y: int, button: Literal["left", "right", "middle"] = "left") -> str:
+        def kali_mouse_double_click(x: int, y: int, button: Literal["left", "right", "middle"] = "left", approval_id: str | None = None) -> str:
             return self.guarded_call(
                 "kali_mouse_double_click", {"x": x, "y": y, "button": button},
-                lambda: mgr.inputs.click(x, y, button=button, clicks=2), is_input_action=True,
+                lambda: mgr.inputs.click(x, y, button=button, clicks=2),
+                approval_id=approval_id, is_input_action=True,
             )
 
         @server.tool(name="kali_mouse_scroll", description="Scroll mouse wheel inside Kali (negative dy scrolls down).")
@@ -265,32 +267,40 @@ class DesktopToolset(BaseToolRegistrar):
         def kali_mouse_drag(
             start_x: int, start_y: int, end_x: int, end_y: int,
             button: Literal["left", "right", "middle"] = "left", steps: int = 12,
+            approval_id: str | None = None,
         ) -> str:
             return self.guarded_call(
                 "kali_mouse_drag", {"start_x": start_x, "start_y": start_y, "end_x": end_x, "end_y": end_y, "button": button, "steps": steps},
-                lambda: mgr.inputs.drag(start_x, start_y, end_x, end_y, button=button, steps=steps), is_input_action=True,
+                lambda: mgr.inputs.drag(start_x, start_y, end_x, end_y, button=button, steps=steps),
+                approval_id=approval_id, is_input_action=True,
             )
 
         # --- Keyboard (3) ---
 
-        @server.tool(name="kali_type_text", description="Type arbitrary ASCII or Unicode text into the focused Kali window.")
-        def kali_type_text(text: str, press_enter: bool = False) -> str:
+        @server.tool(name="kali_type_text", description="Type arbitrary ASCII or Unicode text into the focused Kali window (Level 4 for terminal/unknown).")
+        def kali_type_text(text: str, press_enter: bool = False, approval_id: str | None = None) -> str:
             return self.guarded_call(
                 "kali_type_text", {"text_len": len(text), "press_enter": press_enter},
-                lambda: mgr.inputs.type_text(text, press_enter=press_enter), is_input_action=True,
+                lambda: mgr.inputs.type_text(text, press_enter=press_enter),
+                approval_id=approval_id, is_input_action=True,
                 auth_params={"text": text, "press_enter": press_enter},
             )
 
-        @server.tool(name="kali_press_key", description="Press a single key (e.g. 'enter', 'esc') or chord (e.g. 'ctrl+c').")
-        def kali_press_key(key: str, count: int = 1) -> str:
+        @server.tool(name="kali_press_key", description="Press a single key (e.g. 'enter', 'esc') or chord (e.g. 'ctrl+c') (Level 4 for terminal/unknown).")
+        def kali_press_key(key: str, count: int = 1, approval_id: str | None = None) -> str:
             return self.guarded_call(
                 "kali_press_key", {"key": key, "count": count},
-                lambda: mgr.inputs.press_key(key, count=count), is_input_action=True,
+                lambda: mgr.inputs.press_key(key, count=count),
+                approval_id=approval_id, is_input_action=True,
             )
 
-        @server.tool(name="kali_hotkey", description="Execute a keyboard shortcut chord inside Kali (e.g. ['ctrl','alt','t']).")
-        def kali_hotkey(keys: list[str]) -> str:
-            return self.guarded_call("kali_hotkey", {"keys": keys}, lambda: mgr.inputs.hotkey(keys), is_input_action=True)
+        @server.tool(name="kali_hotkey", description="Execute a keyboard shortcut chord inside Kali (e.g. ['ctrl','alt','t']) (Level 4 for terminal/unknown).")
+        def kali_hotkey(keys: list[str], approval_id: str | None = None) -> str:
+            return self.guarded_call(
+                "kali_hotkey", {"keys": keys},
+                lambda: mgr.inputs.hotkey(keys),
+                approval_id=approval_id, is_input_action=True,
+            )
 
         # --- Window Management (3) ---
 

@@ -241,3 +241,61 @@ def test_command_allowlist_requires_level4_for_bypasses() -> None:
     for cmd in must_be_level3:
         lvl, reason = classify_command(cmd)
         assert lvl == 3, f"Expected Level 3 for {cmd!r}, got Level {lvl} ({reason})"
+
+
+def test_keyboard_and_mouse_paste_require_level4_on_terminal_or_unknown(tmp_path: Path) -> None:
+    store = ControlStateStore(tmp_path / "state.json", default_permission_level=2)
+
+    # 1. Terminal window focused -> keyboard & middle/right mouse paste require Level 4
+    pm_term = PermissionManager(
+        store,
+        active_window_fn=lambda: {"window_id": "123", "title": "kali@kali: ~", "process": "qterminal"},
+    )
+    for tool, params in [
+        ("kali_type_text", {"text": "id", "press_enter": True}),
+        ("kali_press_key", {"key": "enter", "count": 1}),
+        ("kali_hotkey", {"keys": ["ctrl", "shift", "v"]}),
+        ("kali_run_batch", {"steps": [{"type": "type_text", "text": "id"}]}),
+        ("kali_run_batch", {"steps": [{"type": "press_key", "key": "enter"}]}),
+        ("kali_run_batch", {"steps": [{"type": "hotkey", "keys": ["ctrl", "v"]}]}),
+        ("kali_mouse_click", {"x": 100, "y": 100, "button": "middle"}),
+        ("kali_mouse_double_click", {"x": 100, "y": 100, "button": "middle"}),
+        ("kali_mouse_drag", {"start_x": 10, "start_y": 10, "end_x": 50, "end_y": 50, "button": "middle"}),
+        ("kali_mouse_click", {"x": 100, "y": 100, "button": "right"}),
+    ]:
+        dec = pm_term.evaluate(tool, params)
+        assert dec.allowed is False and dec.required_level == 4, (
+            f"Expected Level 4 block for {tool} {params} on terminal, got {dec}"
+        )
+
+    # Left click on terminal is still allowed at Level 2 (not a paste/keyboard op)
+    assert pm_term.evaluate("kali_mouse_click", {"x": 100, "y": 100, "button": "left"}).allowed is True
+
+    # 2. Unidentified / erroring active window -> fail closed (Level 4)
+    for bad_fn in [
+        lambda: {"window_id": None, "title": None},
+        lambda: {"error": "xdotool not installed"},
+        lambda: (_ for _ in ()).throw(RuntimeError("guest down")),
+        None,
+    ]:
+        pm_unk = PermissionManager(store, active_window_fn=bad_fn)
+        dec = pm_unk.evaluate("kali_type_text", {"text": "id", "press_enter": True})
+        assert dec.allowed is False and dec.required_level == 4, f"Expected fail-closed L4, got {dec}"
+        dec_mid = pm_unk.evaluate("kali_mouse_click", {"x": 10, "y": 10, "button": "middle"})
+        assert dec_mid.allowed is False and dec_mid.required_level == 4
+
+    # 3. Non-terminal GUI app (Firefox) -> allowed at Level 2
+    pm_gui = PermissionManager(
+        store,
+        active_window_fn=lambda: {"window_id": "456", "title": "Mozilla Firefox", "process": "firefox-esr"},
+    )
+    assert pm_gui.evaluate("kali_type_text", {"text": "hello", "press_enter": False}).allowed is True
+    assert pm_gui.evaluate("kali_press_key", {"key": "enter", "count": 1}).allowed is True
+    assert pm_gui.evaluate("kali_hotkey", {"keys": ["ctrl", "l"]}).allowed is True
+    assert pm_gui.evaluate("kali_mouse_click", {"x": 10, "y": 10, "button": "middle"}).allowed is True
+    # Batch that switches focus to a terminal before typing MUST require Level 4 even if Firefox is focused now
+    dec_batch_focus = pm_gui.evaluate(
+        "kali_run_batch",
+        {"steps": [{"type": "focus_window", "window_identifier": "qterminal"}, {"type": "type_text", "text": "id"}]},
+    )
+    assert dec_batch_focus.allowed is False and dec_batch_focus.required_level == 4

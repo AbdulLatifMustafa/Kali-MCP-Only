@@ -96,13 +96,13 @@ class SessionManager:
             max_bytes=config.audit_max_bytes,
             backup_count=config.audit_backup_count,
         )
-        self.permissions = PermissionManager(self.state)
         self.vbox = vbox or VirtualBoxAdapter(config)
         self.guest = guest or GuestBridge(config)
         self.ops = GuestOperations(self.guest)
         self.screenshots = ScreenshotEngine(config, self.vbox)
         self.inputs = InputController(config, self.vbox, self.guest, self.state)
         self.windows = WindowManager(self.guest)
+        self.permissions = PermissionManager(self.state, active_window_fn=self.windows.get_active_window)
         self.evidence = EvidenceManager(config.data_path / "evidence")
         self.planner = TaskPlanner(config.data_path / "tasks", self.evidence)
         self.visual = VisualEngine(self.screenshots, self.windows)
