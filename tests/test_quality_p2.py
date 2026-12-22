@@ -91,3 +91,51 @@ def test_scanner_has_one_class_per_tool_and_no_silent_except_pass() -> None:
                 if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
                     silent.append(f"{p.relative_to(src_root)}:{node.lineno}")
     assert not silent, f"Found silent except: pass blocks: {silent}"
+
+
+def test_nftables_restricts_dns_and_handles_allowed_domains(tmp_path: Path) -> None:
+    sp = tmp_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32"],
+        "allowed_domains": ["localhost", "lab.local", "*.wild.local", "blocked-alias.local"],
+        "blocked_cidrs": ["169.254.169.254/32"],
+        "allowed_dns_resolvers": ["10.0.2.3", "fd00::53"],
+        "max_requests_per_sec": 10,
+    }), encoding="utf-8")
+    sg = ScopeGuard(sp)
+
+    fake_dns = {
+        "lab.local": ["10.10.10.5", "2001:db8:1::5"],
+        "blocked-alias.local": ["169.254.169.254"],
+    }
+    nft = sg.render_nftables_rules(resolver_fn=lambda d: fake_dns.get(d, []))
+
+    # Must NEVER have unrestricted port 53 accept rules
+    for ln in nft.splitlines():
+        s = ln.strip()
+        assert s != "udp dport 53 accept", f"Found unrestricted UDP DNS rule: {s}"
+        assert s != "tcp dport 53 accept", f"Found unrestricted TCP DNS rule: {s}"
+
+    # Must allow DNS only to configured resolvers
+    assert "ip daddr 10.0.2.3 udp dport 53 accept" in nft
+    assert "ip daddr 10.0.2.3 tcp dport 53 accept" in nft
+    assert "ip6 daddr fd00::53 udp dport 53 accept" in nft
+    assert "ip6 daddr fd00::53 tcp dport 53 accept" in nft
+
+    # Allowed domain resolved IPs are added, blocked CIDR alias is NOT added
+    assert "ip daddr 10.10.10.5/32 limit rate 10/second accept" in nft
+    assert "ip6 daddr 2001:db8:1::5/128 limit rate 10/second accept" in nft
+    assert "169.254.169.254/32 limit rate" not in nft
+    # Wildcard domain documented as not directly enforceable
+    assert "wild.local" in nft and "wildcard" in nft.lower()
+
+    # Empty resolvers list -> NO external port 53 accept rules (fail closed)
+    sp_nodns = tmp_path / "scope_nodns.json"
+    sp_nodns.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32"],
+    }), encoding="utf-8")
+    sg_nodns = ScopeGuard(sp_nodns)
+    nft_nodns = sg_nodns.render_nftables_rules()
+    assert "dport 53" not in nft_nodns

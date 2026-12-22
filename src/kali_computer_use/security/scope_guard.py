@@ -20,10 +20,11 @@ import logging
 import os
 import re
 import shlex
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
 _URL_RE = re.compile(r"https?://[^\s'\"`;|&<>()]+", re.IGNORECASE)
@@ -465,13 +466,41 @@ class ScopeGuard:
             return False, f"nftables enforcement failed: {err}"
         return True, "nftables_enforced"
 
-    def render_nftables_rules(self) -> str:
-        """Generate a strict egress nftables ruleset enforcing allowed_cidrs & rate limit inside Kali."""
+    @staticmethod
+    def _default_resolve_domain(domain: str) -> list[str]:
+        ips: list[str] = []
+        try:
+            infos = socket.getaddrinfo(domain, None, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            logging.getLogger(__name__).debug("DNS resolution failed for '%s': %s", domain, exc)
+            return []
+        for info in infos:
+            sockaddr = info[4]
+            if sockaddr and isinstance(sockaddr[0], str):
+                ip_s = sockaddr[0].split("%", 1)[0]
+                if ip_s not in ips:
+                    ips.append(ip_s)
+        return ips
+
+    def render_nftables_rules(
+        self,
+        *,
+        resolve_domains: bool = False,
+        resolver_fn: Callable[[str], list[str]] | None = None,
+    ) -> str:
+        """Generate an idempotent egress nftables ruleset inside Kali.
+
+        - Restricts DNS (port 53) strictly to `allowed_dns_resolvers` (no wildcard DNS allow).
+        - Handles concrete `allowed_domains` using static `allowed_domain_ips` or `resolver_fn`
+          (and skips any resolved IP matching `blocked_cidrs`).
+        - Wildcard domains cannot be enforced directly by nftables and are commented as such.
+        """
         self._maybe_reload()
         v4_allowed = [str(n) for n in self._allowed_networks() if n.version == 4]
         v4_blocked = [str(n) for n in self._blocked_networks() if n.version == 4]
         v6_allowed = [str(n) for n in self._allowed_networks() if n.version == 6]
         v6_blocked = [str(n) for n in self._blocked_networks() if n.version == 6]
+        blocked_nets = self._blocked_networks()
         rate = max(1, min(int(self.data.get("max_requests_per_sec", 10)), 1000))
         lines = [
             "table inet kcu_scope {}",
@@ -481,22 +510,77 @@ class ScopeGuard:
             "    type filter hook output priority 0; policy drop;",
             "    oif \"lo\" accept",
             "    ct state established,related accept",
-            "    udp dport 53 accept",
-            "    tcp dport 53 accept",
         ]
+
+        # Restrict DNS strictly to explicitly configured resolvers (fail closed if empty)
+        for res_raw in self.data.get("allowed_dns_resolvers", []) or []:
+            try:
+                res_ip = ipaddress.ip_address(str(res_raw).strip())
+            except ValueError as exc:
+                logging.getLogger(__name__).debug("Skipping invalid DNS resolver '%s': %s", res_raw, exc)
+                continue
+            if res_ip.version == 4:
+                lines.append(f"    ip daddr {res_ip} udp dport 53 accept")
+                lines.append(f"    ip daddr {res_ip} tcp dport 53 accept")
+            else:
+                lines.append(f"    ip6 daddr {res_ip} udp dport 53 accept")
+                lines.append(f"    ip6 daddr {res_ip} tcp dport 53 accept")
+
         for b in v4_blocked:
             lines.append(f"    ip daddr {b} drop")
         for b6 in v6_blocked:
             lines.append(f"    ip6 daddr {b6} drop")
+
+        seen_v4: set[str] = set()
+        seen_v6: set[str] = set()
         for a in v4_allowed:
-            if a.startswith("127."):
+            if a.startswith("127.") or a in seen_v4:
                 continue
+            seen_v4.add(a)
             lines.append(f"    ip daddr {a} limit rate {rate}/second accept")
         for a6 in v6_allowed:
-            if a6 in ("::1/128", "::1"):
+            if a6 in ("::1/128", "::1") or a6 in seen_v6:
                 continue
+            seen_v6.add(a6)
             lines.append(f"    ip6 daddr {a6} limit rate {rate}/second accept")
-        lines.append("    counter reject with icmp type admin-prohibited")
+
+        # Handle allowed_domains via static mapping or optional resolver callback
+        static_domain_ips = self.data.get("allowed_domain_ips") or {}
+        active_resolver = resolver_fn or (self._default_resolve_domain if resolve_domains else None)
+        for dom_raw in self.data.get("allowed_domains", []) or []:
+            dom = str(dom_raw).strip().lower().rstrip(".")
+            if not dom or dom == "localhost":
+                continue
+            if dom.startswith("*."):
+                lines.append(f"    # NOTE: wildcard domain '{dom}' cannot be enforced directly by nftables; use explicit CIDRs/IPs")
+                continue
+            cand_ips = [str(x).strip() for x in (static_domain_ips.get(dom) or [])]
+            if not cand_ips and active_resolver is not None:
+                cand_ips = [str(x).strip() for x in (active_resolver(dom) or [])]
+            if not cand_ips:
+                lines.append(f"    # NOTE: domain '{dom}' has no resolved IPs; blocked by policy drop (fail-closed)")
+                continue
+            for ip_s in cand_ips:
+                try:
+                    ip_obj = ipaddress.ip_address(ip_s)
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid resolved IP '%s' for '%s': %s", ip_s, dom, exc)
+                    continue
+                if any(ip_obj in bnet for bnet in blocked_nets):
+                    lines.append(f"    # NOTE: resolved IP {ip_obj} for '{dom}' is in blocked_cidrs; omitted")
+                    continue
+                if ip_obj.version == 4:
+                    cidr = f"{ip_obj}/32"
+                    if cidr not in seen_v4:
+                        seen_v4.add(cidr)
+                        lines.append(f"    ip daddr {cidr} limit rate {rate}/second accept # domain:{dom}")
+                else:
+                    cidr = f"{ip_obj}/128"
+                    if cidr not in seen_v6:
+                        seen_v6.add(cidr)
+                        lines.append(f"    ip6 daddr {cidr} limit rate {rate}/second accept # domain:{dom}")
+
+        lines.append("    counter reject with icmpx type admin-prohibited")
         lines.append("  }")
         lines.append("}")
         return "\n".join(lines) + "\n"
