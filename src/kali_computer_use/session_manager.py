@@ -218,6 +218,64 @@ class SessionManager:
                 _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
                 raise ValueError(msg)
 
+        # Restrict host-to-guest file transfers strictly to the dedicated uploads directory
+        # (resolving symlinks and ..) to prevent exfiltrating arbitrary host files/secrets.
+        if tool_name == "kali_copy_to":
+            raw_host = str(params.get("host_path") or "").strip()
+            uploads_dir = (self.config.data_path / "uploads").resolve(strict=False)
+            if not raw_host:
+                dur = (time.perf_counter() - t0) * 1000.0
+                msg = f"Blocked kali_copy_to: empty host_path (must be inside uploads dir {uploads_dir})"
+                self.audit.log(
+                    tool_name=tool_name,
+                    target_vm=self._target_vm,
+                    permission_level=4,
+                    approval_status="blocked_by_policy",
+                    parameters=params,
+                    result="blocked",
+                    duration_ms=dur,
+                    error=msg,
+                )
+                _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                raise ValueError(msg)
+            src = Path(raw_host).expanduser().resolve(strict=False)
+            protected_files = {
+                self.config.state_file.resolve(strict=False),
+                self.config.state_file.with_suffix(".lock").resolve(strict=False),
+                self.config.audit_log_file.resolve(strict=False),
+                self.scope.scope_path.resolve(strict=False),
+            }
+            if self.config.config_path:
+                protected_files.add(Path(self.config.config_path).resolve(strict=False))
+            protected_dirs = {
+                (self.config.data_path / "keys").resolve(strict=False),
+            }
+            is_protected = (
+                src in protected_files
+                or any(src == d or d in src.parents for d in protected_dirs)
+                or src.name in ("state.json", "scope.json", "config.json", "audit.jsonl")
+            )
+            outside_uploads = uploads_dir not in src.parents
+            if is_protected or outside_uploads:
+                dur = (time.perf_counter() - t0) * 1000.0
+                msg = (
+                    f"Blocked kali_copy_to from protected host control path: {src}"
+                    if is_protected
+                    else f"Blocked kali_copy_to: source '{src}' is outside dedicated uploads directory '{uploads_dir}'"
+                )
+                self.audit.log(
+                    tool_name=tool_name,
+                    target_vm=self._target_vm,
+                    permission_level=4,
+                    approval_status="blocked_by_policy",
+                    parameters=params,
+                    result="blocked",
+                    duration_ms=dur,
+                    error=msg,
+                )
+                _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                raise ValueError(msg)
+
         # Scope pre-filter runs BEFORE permission evaluation so out-of-scope commands
         # are rejected immediately without minting human approval requests.
         if self.scope.enabled and tool_name in ("kali_execute_command", "kali_run_batch"):

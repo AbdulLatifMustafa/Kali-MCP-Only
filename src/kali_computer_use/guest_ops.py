@@ -265,6 +265,18 @@ class GuestOperations:
         if act not in {"start", "stop", "status"}:
             raise ValueError("action must be 'start', 'stop', or 'status'")
 
+        if output_path is not None and output_path.strip():
+            raw_out = output_path.strip().replace("\\", "/")
+            if "\x00" in raw_out or raw_out.startswith(("/", "~")) or ":" in raw_out:
+                raise ValueError("record_screen output_path must be a relative .mp4 path inside ~/Videos")
+            if ".." in raw_out.split("/"):
+                raise ValueError("record_screen output_path must not contain '..'")
+            if not raw_out.lower().endswith(".mp4"):
+                raise ValueError("record_screen output_path must end with .mp4")
+            out_arg = raw_out
+        else:
+            out_arg = ""
+
         fps = max(5, min(int(framerate), 60))
         crf_val = max(14, min(int(crf), 35))
         py = (
@@ -317,7 +329,16 @@ class GuestOperations:
             "                rw, rh = tok.split('x', 1)\n"
             "                w, h = int(rw) - int(rw) % 2, int(rh) - int(rh) % 2\n"
             "            break\n"
-            "    out_p = os.path.expanduser(out_arg) if out_arg else os.path.expanduser(f'~/Videos/kcu_recording_{time.strftime(\"%Y%m%d_%H%M%S\")}.mp4')\n"
+            "    videos_dir = os.path.realpath(os.path.expanduser('~/Videos'))\n"
+            "    os.makedirs(videos_dir, exist_ok=True)\n"
+            "    if out_arg:\n"
+            "        if os.path.isabs(out_arg) or out_arg.startswith('~') or '..' in out_arg.replace('\\\\', '/').split('/') or not out_arg.lower().endswith('.mp4'):\n"
+            "            raise SystemExit('output_path must be a relative .mp4 path inside ~/Videos')\n"
+            "        out_p = os.path.realpath(os.path.join(videos_dir, out_arg))\n"
+            "        if os.path.commonpath([videos_dir, out_p]) != videos_dir or out_p == videos_dir:\n"
+            "            raise SystemExit('output_path escapes ~/Videos')\n"
+            "    else:\n"
+            "        out_p = os.path.join(videos_dir, f'kcu_recording_{time.strftime(\"%Y%m%d_%H%M%S\")}.mp4')\n"
             "    os.makedirs(os.path.dirname(os.path.abspath(out_p)), exist_ok=True)\n"
             "    os.makedirs(os.path.dirname(state_file), exist_ok=True)\n"
             "    cmd = ['ffmpeg','-y','-f','x11grab','-draw_mouse','1' if draw_mouse else '0','-video_size',f'{w}x{h}','-framerate',str(fps),'-i',disp,'-c:v','libx264','-preset','ultrafast','-crf',str(crf),'-pix_fmt','yuv420p','-movflags','+faststart',out_p]\n"
@@ -350,7 +371,6 @@ class GuestOperations:
             "        print(json.dumps({'recording': False, 'was_active': True, 'pid': pid, 'output_path': out_p, 'elapsed_sec': elapsed, **probe(out_p)}))\n"
         )
         b64 = base64.b64encode(py.encode("utf-8")).decode("ascii")
-        out_arg = output_path or ""
         disp_arg = display or ""
         cmd = (
             f"python3 -c \"$(printf '%s' '{b64}' | base64 -d)\" "

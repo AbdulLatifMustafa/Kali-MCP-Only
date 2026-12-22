@@ -130,3 +130,86 @@ def test_write_file_transfers_50kb_and_1mb_via_temp_file(fake_guest) -> None:
         assert not local_tmp.exists()
         # Guest staging file must be referenced for move/cleanup
         assert any(guest_tmp in c for c, _ in fake_guest.commands)
+
+
+def test_record_screen_output_path_restricted_to_videos_dir(fake_guest) -> None:
+    import pytest
+
+    from kali_computer_use.guest_ops import GuestOperations
+
+    ops = GuestOperations(fake_guest)
+    for bad_path in (
+        "/etc/evil.mp4",
+        "/tmp/out.mp4",
+        "~/../.bashrc",
+        "../escape.mp4",
+        "sub/../../evil.mp4",
+        "not_a_video.sh",
+    ):
+        with pytest.raises(ValueError):
+            ops.record_screen(action="start", output_path=bad_path)
+
+    # Bare filename or relative subdir inside ~/Videos is validated (and guest script verifies realpath)
+    import base64
+
+    captured: list[str] = []
+
+    def fake_rec(cmd: str, **kw):
+        captured.append(cmd)
+        return GuestExecResult(0, '{"recording": true, "pid": 123, "output_path": "/home/kali/Videos/demo.mp4"}', "")
+
+    fake_guest.run_shell = fake_rec
+    res = ops.record_screen(action="start", output_path="demo.mp4")
+    assert res["recording"] is True
+    # Confirm guest Python script enforces realpath strictly inside ~/Videos
+    b64_part = captured[0].split("printf '%s' '", 1)[1].split("'", 1)[0]
+    py_src = base64.b64decode(b64_part).decode("utf-8")
+    assert "os.path.realpath" in py_src and "videos_dir" in py_src
+
+
+def test_kali_copy_to_host_path_restricted_to_uploads_dir(tmp_config, session_mgr, fake_guest, tmp_path: Path) -> None:
+    import os
+
+    session_mgr.state.set_permission_level(3)
+    orig_run = fake_guest.run_shell
+    fake_guest.run_shell = lambda cmd, **kw: (
+        GuestExecResult(0, "/tmp/dest.bin\n", "") if "realpath" in cmd else orig_run(cmd, **kw)
+    )
+    uploads_dir = tmp_config.data_path / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    ok_src = uploads_dir / "tool.bin"
+    ok_src.write_bytes(b"ok")
+    outside_src = tmp_path / "secret.env"
+    outside_src.write_bytes(b"SECRET=1")
+
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    # Outside uploads dir -> rejected (prevents exfiltrating host files to Kali!)
+    for bad_host in (outside_src, tmp_config.state_file, uploads_dir / ".." / "secret.env"):
+        res = json.loads(_content(asyncio.run(srv.call_tool(
+            "kali_copy_to",
+            {"host_path": str(bad_host), "guest_path": "/tmp/dest.bin"},
+        )))[0].text)
+        msg = res["error"]["message"].lower()
+        assert res["ok"] is False and ("uploads" in msg or "protected" in msg)
+
+    # Symlink inside uploads pointing outside -> rejected
+    sym = uploads_dir / "sym_out"
+    sym_created = False
+    try:
+        os.symlink(outside_src, sym)
+        sym_created = True
+    except OSError:
+        pass
+    if sym_created:
+        res_sym = json.loads(_content(asyncio.run(srv.call_tool(
+            "kali_copy_to",
+            {"host_path": str(sym), "guest_path": "/tmp/dest.bin"},
+        )))[0].text)
+        assert res_sym["ok"] is False and "uploads" in res_sym["error"]["message"].lower()
+
+    # File strictly inside uploads dir succeeds
+    res_ok = json.loads(_content(asyncio.run(srv.call_tool(
+        "kali_copy_to",
+        {"host_path": str(ok_src), "guest_path": "/tmp/dest.bin"},
+    )))[0].text)
+    assert res_ok["ok"] is True
