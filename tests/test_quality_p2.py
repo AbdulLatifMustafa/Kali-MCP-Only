@@ -147,5 +147,5 @@ def test_nftables_restricts_dns_and_handles_allowed_domains(tmp_path: Path) -> N
     # Example scope config and README must document allowed_dns_resolvers
     root = Path(__file__).resolve().parent.parent
     example_scope = json.loads((root / "config" / "scope.example.json").read_text(encoding="utf-8"))
-    assert "allowed_dns_resolvers" in example_scope and example_scope["allowed_dns_resolvers"]
+    assert example_scope.get("allowed_dns_resolvers")
     assert "allowed_dns_resolvers" in (root / "README.md").read_text(encoding="utf-8")
