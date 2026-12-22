@@ -680,3 +680,20 @@ def test_open_application_and_batch_open_app_allowlist_no_args_no_paths(tmp_path
     for safe_app in ("firefox-esr", "mousepad", "galculator"):
         dec_ok = pm.evaluate("kali_open_application", {"application": safe_app, "args": []})
         assert dec_ok.allowed is True and dec_ok.required_level == 2, f"Expected L2 allow for {safe_app}, got {dec_ok}"
+
+
+def test_tool_capability_matrix_covers_all_58_live_tools(tmp_config, session_mgr) -> None:
+    from kali_computer_use.permissions import TOOL_LEVELS
+    from kali_computer_use.security.tool_matrix import NFTABLES_REQUIRED_TOOLS, TOOL_CAPABILITY_TABLE
+
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    live_names = {t.name for t in asyncio.run(srv.list_tools())}
+    assert len(live_names) == 58
+    assert set(TOOL_CAPABILITY_TABLE.keys()) == live_names
+    assert set(TOOL_CAPABILITY_TABLE.keys()) == set(TOOL_LEVELS.keys())
+
+    for name, cap in TOOL_CAPABILITY_TABLE.items():
+        assert cap.level == TOOL_LEVELS[name], f"Level mismatch for {name}: {cap.level} != {TOOL_LEVELS[name]}"
+        if cap.executes or cap.sends_traffic:
+            assert cap.requires_nftables is True, f"{name} can execute/send traffic but requires_nftables is False"
+            assert name in NFTABLES_REQUIRED_TOOLS
