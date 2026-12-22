@@ -84,7 +84,7 @@ TOOL_LEVELS: dict[str, int] = {
     "kali_recommend_tools": 1,
     "kali_engineering_brief": 1,
     # v2.2 — AI-Learning Engineering Team Orchestration (3 new -> 58 total)
-    "kali_learn_feedback": 1,
+    "kali_learn_feedback": 3,
     "kali_team_status": 1,
     "kali_team_run": 3,
 }

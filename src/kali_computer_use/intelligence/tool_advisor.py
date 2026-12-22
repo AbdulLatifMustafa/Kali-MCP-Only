@@ -119,7 +119,7 @@ _CATALOG: tuple[ToolGuide, ...] = (
     ToolGuide("kali_recommend_tools", "intelligence", 1, "Get a step-by-step engineering workflow, prior learned lessons & guardrails for any goal.", "No goal provided.", (), ("kali_team_run", "kali_parsed_scan", "kali_verify_finding")),
     ToolGuide("kali_engineering_brief", "intelligence", 1, "Get a compact situational engineering brief: VM + scope + unverified high-risk findings + next 3 actions.", "Pure file-read tasks.", (), ("kali_team_run", "kali_verify_finding", "kali_export_report")),
     # v2.2 AI-Learning Engineering Team Orchestration
-    ToolGuide("kali_learn_feedback", "learning", 1, "Persist AI corrections, verified patterns, or false-positive lessons in SQLite to improve future plans.", "Unverified speculation without evidence.", ("kali_team_status",), ("kali_recommend_tools", "kali_team_run")),
+    ToolGuide("kali_learn_feedback", "learning", 3, "Persist AI corrections, verified patterns, or false-positive lessons in SQLite to improve future plans.", "Unverified speculation without evidence.", ("kali_team_status",), ("kali_recommend_tools", "kali_team_run")),
     ToolGuide("kali_team_status", "learning", 1, "Inspect live tool reliability telemetry, stored AI lessons & recent multi-role team runs.", "Already inspected in current turn.", (), ("kali_team_run",)),
     ToolGuide("kali_team_run", "team", 3, "Execute the full 5-role Engineering Team pipeline (Preflight -> Recon -> Verify -> Defend/Learn -> Report).", "Target is out of scope.", ("kali_team_status", "kali_export_report"), ("kali_retest_finding", "kali_export_report"), ("kali_parsed_scan",)),
 )

@@ -97,17 +97,24 @@ class SecurityToolset(BaseToolRegistrar):
         def kali_engineering_brief() -> str:
             return self.guarded_call("kali_engineering_brief", {}, mgr.advisor.engineering_brief)
 
-        @server.tool(name="kali_learn_feedback", description="Persist an engineering lesson, verified pattern, or false-positive trap in SQLite.")
+        @server.tool(name="kali_learn_feedback", description="Persist an engineering lesson, verified pattern, or false-positive trap in SQLite (Level 3).")
         def kali_learn_feedback(
             topic: str, lesson: str, tool_name: str = "", workflow_type: str = "general",
             outcome: str = "success", confidence_boost: float = 0.1, source: str = "ai",
+            approval_id: str | None = None,
         ) -> str:
             return self.guarded_call(
-                "kali_learn_feedback", {"topic": topic, "tool_name": tool_name, "workflow_type": workflow_type, "outcome": outcome},
+                "kali_learn_feedback",
+                {
+                    "topic": topic, "lesson": lesson, "tool_name": tool_name,
+                    "workflow_type": workflow_type, "outcome": outcome,
+                    "confidence_boost": confidence_boost, "source": source,
+                },
                 lambda: mgr.team.learn_feedback(
                     topic=topic, lesson=lesson, tool_name=tool_name, workflow_type=workflow_type,
                     outcome=outcome, confidence_boost=confidence_boost, source=source,
                 ),
+                approval_id=approval_id,
             )
 
         @server.tool(name="kali_team_status", description="Return 5-role team readiness, tool reliability telemetry, AI lessons & recent runs.")
