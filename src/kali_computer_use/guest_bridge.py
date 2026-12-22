@@ -11,9 +11,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import os
 import re
 import secrets
 import subprocess
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +37,25 @@ class GuestExecResult:
 
 class GuestBridgeError(RuntimeError):
     """Raised when GuestControl is unavailable, unauthenticated, or fails."""
+
+
+@contextmanager
+def _temp_password_file(password: str) -> Iterator[str]:
+    """Write password to a short-lived temp file so it never appears in process argv."""
+    fd, path = tempfile.mkstemp(prefix="kcu_")
+    try:
+        try:
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            logging.getLogger(__name__).debug("chmod 0o600 skipped on temp password file: %s", exc)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(password)
+        yield path
+    finally:
+        try:
+            os.remove(path)
+        except OSError as exc:
+            logging.getLogger(__name__).debug("Failed removing temp password file %s: %s", path, exc)
 
 
 class GuestBridge:
@@ -95,15 +118,9 @@ class GuestBridge:
             "ready": self.is_configured(),
         }
 
-    def run_executable(
-        self,
-        exe: str,
-        args: list[str],
-        *,
-        timeout_sec: float | None = None,
-        extra_env: dict[str, str] | None = None,
-        max_output_bytes: int | None = None,
-    ) -> GuestExecResult:
+    @contextmanager
+    def _auth_args_ctx(self) -> Iterator[tuple[str, list[str]]]:
+        """Validate GuestControl auth config and yield (vm_target, auth_cli_args) using --passwordfile only."""
         if self.config.guest_channel != "guestcontrol":
             raise GuestBridgeError("GuestControl channel is disabled in config.")
         username = self.config.guest_username
@@ -114,59 +131,65 @@ class GuestBridge:
                 f"Set environment variable '{self.config.guest_password_env}' or configure "
                 "'guest_password_file' in config/config.json. Never share passwords in chat."
             )
+        target = self.config.vm_uuid or self.config.vm_name
+        if self.config.guest_password_file:
+            yield target, ["--username", username, "--passwordfile", self.config.guest_password_file]
+        else:
+            with _temp_password_file(str(password)) as pw_path:
+                yield target, ["--username", username, "--passwordfile", pw_path]
 
+    def run_executable(
+        self,
+        exe: str,
+        args: list[str],
+        *,
+        timeout_sec: float | None = None,
+        extra_env: dict[str, str] | None = None,
+        max_output_bytes: int | None = None,
+    ) -> GuestExecResult:
         timeout = float(timeout_sec or self.config.command_timeout_sec)
         max_bytes = int(max_output_bytes or self.config.command_max_output_bytes)
-        target = self.config.vm_uuid or self.config.vm_name
 
-        cmd = [
-            self.config.vboxmanage_path,
-            "guestcontrol",
-            target,
-            "run",
-            "--exe",
-            exe,
-            "--arg0",
-            exe,
-            "--username",
-            username,
-        ]
-        if self.config.guest_password_file:
-            cmd.extend(["--passwordfile", self.config.guest_password_file])
-        else:
-            cmd.extend(["--password", str(password)])
-        cmd.extend(
-            [
+        with self._auth_args_ctx() as (target, auth):
+            cmd = [
+                self.config.vboxmanage_path,
+                "guestcontrol",
+                target,
+                "run",
+                "--exe",
+                exe,
+                "--arg0",
+                exe,
+                *auth,
                 "--timeout",
                 str(int(timeout * 1000)),
                 "--wait-stdout",
                 "--wait-stderr",
             ]
-        )
 
-        env_vars = dict(extra_env or {})
-        for k, v in env_vars.items():
-            cmd.extend(["--putenv", f"{k}={v}"])
+            env_vars = dict(extra_env or {})
+            for k, v in env_vars.items():
+                cmd.extend(["--putenv", f"{k}={v}"])
 
-        if args:
-            cmd.append("--")
-            cmd.extend(args)
+            if args:
+                cmd.append("--")
+                cmd.extend(args)
 
-        try:
-            proc = subprocess.run(
-                cmd,
-                check=False,
-                capture_output=True,
-                timeout=timeout + 5.0,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except subprocess.TimeoutExpired:
-            return GuestExecResult(
-                returncode=-1,
-                stdout="",
-                stderr=f"Command timed out after {timeout:.1f}s",
-                timed_out=True,
-            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    check=False,
+                    capture_output=True,
+                    timeout=timeout + 5.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except subprocess.TimeoutExpired:
+                return GuestExecResult(
+                    returncode=-1,
+                    stdout="",
+                    stderr=f"Command timed out after {timeout:.1f}s",
+                    timed_out=True,
+                )
 
         stdout_bytes = proc.stdout or b""
         stderr_bytes = proc.stderr or b""
@@ -243,26 +266,6 @@ class GuestBridge:
             guest_pid=guest_pid,
         )
 
-    def _auth_args(self) -> tuple[str, list[str]]:
-        """Validate GuestControl auth config and return (vm_target, auth_cli_args)."""
-        if self.config.guest_channel != "guestcontrol":
-            raise GuestBridgeError("GuestControl channel is disabled in config.")
-        username = self.config.guest_username
-        password = self.config.resolve_guest_password()
-        if not username or (not password and not self.config.guest_password_file):
-            raise GuestBridgeError(
-                "GuestControl credentials are not configured locally. "
-                f"Set environment variable '{self.config.guest_password_env}' or configure "
-                "'guest_password_file' in config/config.json. Never share passwords in chat."
-            )
-        target = self.config.vm_uuid or self.config.vm_name
-        auth = ["--username", username]
-        if self.config.guest_password_file:
-            auth.extend(["--passwordfile", self.config.guest_password_file])
-        else:
-            auth.extend(["--password", str(password)])
-        return target, auth
-
     @staticmethod
     def _file_sha256(path: Path, max_bytes: int = 100 * 1024 * 1024) -> str | None:
         if not path.is_file() or path.stat().st_size > max_bytes:
@@ -296,26 +299,26 @@ class GuestBridge:
                 raise ValueError(
                     f"Destination '{dst}' is outside dedicated downloads directory '{base}'"
                 )
-        target, auth = self._auth_args()
-        if recursive:
-            dst.mkdir(parents=True, exist_ok=True)
-        else:
-            dst.parent.mkdir(parents=True, exist_ok=True)
+        with self._auth_args_ctx() as (target, auth):
+            if recursive:
+                dst.mkdir(parents=True, exist_ok=True)
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
 
-        timeout = float(timeout_sec or max(60.0, self.config.command_timeout_sec))
-        cmd = [self.config.vboxmanage_path, "guestcontrol", target, "copyfrom", *auth]
-        if recursive:
-            cmd.append("--recursive")
-        cmd.extend(["--", g_path, str(dst)])
+            timeout = float(timeout_sec or max(60.0, self.config.command_timeout_sec))
+            cmd = [self.config.vboxmanage_path, "guestcontrol", target, "copyfrom", *auth]
+            if recursive:
+                cmd.append("--recursive")
+            cmd.extend(["--", g_path, str(dst)])
 
-        proc = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+            proc = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"VBoxManage copyfrom exit {proc.returncode}").strip()
             raise GuestBridgeError(err)
@@ -348,22 +351,21 @@ class GuestBridge:
         src = Path(h_raw).expanduser().resolve()
         if not src.exists():
             raise FileNotFoundError(f"Host path not found: {src}")
-        target, auth = self._auth_args()
+        with self._auth_args_ctx() as (target, auth):
+            timeout = float(timeout_sec or max(60.0, self.config.command_timeout_sec))
+            cmd = [self.config.vboxmanage_path, "guestcontrol", target, "copyto", *auth]
+            if recursive:
+                cmd.append("--recursive")
+            cmd.extend(["--", str(src), g_path])
 
-        timeout = float(timeout_sec or max(60.0, self.config.command_timeout_sec))
-        cmd = [self.config.vboxmanage_path, "guestcontrol", target, "copyto", *auth]
-        if recursive:
-            cmd.append("--recursive")
-        cmd.extend(["--", str(src), g_path])
-
-        proc = subprocess.run(
-            cmd,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+            proc = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"VBoxManage copyto exit {proc.returncode}").strip()
             raise GuestBridgeError(err)
