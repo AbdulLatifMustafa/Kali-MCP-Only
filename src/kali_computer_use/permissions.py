@@ -127,11 +127,38 @@ _IPTABLES_UNSAFE_FLAGS = frozenset({
     "-Z", "--zero", "-E", "--rename-chain",
 })
 
-# Dangerous application launch patterns (exact command name)
-_SENSITIVE_APP_RE = re.compile(
-    r"^(sudo|pkexec|gparted|visudo|passwd|iptables|ufw)$",
-    re.IGNORECASE,
-)
+# Fixed allowlist of non-terminal GUI applications allowed at Level 2 with NO args and NO paths.
+# Everything else (shells, interpreters, terminals, paths, or any args) requires Level 4 approval.
+ALLOWED_GUI_APPS = frozenset({
+    "firefox",
+    "firefox-esr",
+    "chromium",
+    "mousepad",
+    "geany",
+    "libreoffice",
+    "thunar",
+    "evince",
+    "ristretto",
+    "galculator",
+})
+
+
+def classify_open_application(application: str, args: Any = None) -> tuple[int, str | None]:
+    """Return (required_level, reason) for launching a GUI application.
+
+    Fails closed: only bare allowlisted GUI names with NO args and NO path separators stay Level 2.
+    """
+    app = (application or "").strip()
+    if not app:
+        return 4, "empty application name"
+    if "/" in app or "\\" in app or ".." in app:
+        return 4, f"application path not allowed at Level 2 ({app})"
+    arg_list = list(args) if isinstance(args, (list, tuple)) else ([args] if args else [])
+    if arg_list:
+        return 4, f"application arguments not allowed at Level 2 ({app} {arg_list})"
+    if app.lower() not in ALLOWED_GUI_APPS:
+        return 4, f"application '{app}' is not in the Level 2 GUI allowlist"
+    return 2, None
 
 
 @dataclass(frozen=True)
@@ -417,12 +444,12 @@ class PermissionManager:
                         break
                 elif stype == "open_app":
                     app = str(step.get("application", "")).strip()
-                    app_base = app.rsplit("/", 1)[-1]
-                    if _SENSITIVE_APP_RE.match(app_base):
-                        required_level, sensitive_reason = 4, f"batch sensitive application launch ({app})"
+                    lvl, reason = classify_open_application(app, step.get("args"))
+                    if lvl == 4:
+                        required_level, sensitive_reason = 4, f"batch open_app: {reason}"
                         break
                     focus_changed = True
-                    if app_base.lower() in _TERMINAL_PROCESS_NAMES or _TERMINAL_TITLE_RE.search(app_base):
+                    if app.lower() in _TERMINAL_PROCESS_NAMES or _TERMINAL_TITLE_RE.search(app):
                         focus_target_terminal = True
                 elif stype == "focus_window":
                     ident = str(step.get("window_identifier", "")).strip()
@@ -442,10 +469,10 @@ class PermissionManager:
                         break
         elif tool_name == "kali_open_application":
             app = str(params.get("application", "")).strip()
-            app_base = app.rsplit("/", 1)[-1]
-            if _SENSITIVE_APP_RE.match(app_base):
+            lvl, reason = classify_open_application(app, params.get("args"))
+            if lvl == 4:
                 required_level = 4
-                sensitive_reason = f"sensitive application launch ({app})"
+                sensitive_reason = reason
 
         params_hash = compute_params_sha256(params)
 

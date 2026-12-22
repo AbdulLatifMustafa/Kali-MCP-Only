@@ -645,3 +645,38 @@ def test_kali_learn_feedback_requires_level3_and_shows_lesson(tmp_config, sessio
     assert poisoned_lesson in app.summary
     recent = session_mgr.audit.get_recent(limit=5, tool_filter="kali_learn_feedback")
     assert recent and poisoned_lesson in json.dumps(recent[0]["parameters"])
+
+
+def test_open_application_and_batch_open_app_allowlist_no_args_no_paths(tmp_path: Path) -> None:
+    store = ControlStateStore(tmp_path / "state.json", default_permission_level=2)
+    pm = PermissionManager(store)
+
+    # Shells, interpreters, terminals, paths, or ANY args MUST require Level 4 with full command shown
+    must_be_l4 = [
+        ("kali_open_application", {"application": "bash", "args": ["-c", "id"]}),
+        ("kali_open_application", {"application": "python3", "args": ["-c", "import os; os.system('id')"]}),
+        ("kali_open_application", {"application": "curl", "args": ["http://1.1.1.1"]}),
+        ("kali_open_application", {"application": "qterminal", "args": []}),
+        ("kali_open_application", {"application": "xfce4-terminal", "args": []}),
+        ("kali_open_application", {"application": "/usr/bin/firefox-esr", "args": []}),
+        ("kali_open_application", {"application": "firefox-esr", "args": ["https://evil.example"]}),
+        ("kali_open_application", {"application": "../bin/sh", "args": []}),
+        ("kali_run_batch", {"steps": [{"type": "open_app", "application": "bash", "args": ["-c", "id"]}]}),
+        ("kali_run_batch", {"steps": [{"type": "open_app", "application": "firefox-esr", "args": ["http://1.1.1.1"]}]}),
+        ("kali_run_batch", {"steps": [{"type": "open_app", "application": "/usr/bin/mousepad"}]}),
+    ]
+    for tool, params in must_be_l4:
+        dec = pm.evaluate(tool, params)
+        assert dec.allowed is False and dec.required_level == 4, f"Expected L4 for {tool} {params}, got {dec}"
+        app = store.read().pending_approvals[dec.approval_id]
+        app_name = params["application"] if "application" in params else params["steps"][0]["application"]
+        assert app_name in app.summary
+
+    # Full args must be visible in approval summary for kali_open_application
+    d_bash = pm.evaluate("kali_open_application", {"application": "bash", "args": ["-c", "id"]})
+    assert "id" in store.read().pending_approvals[d_bash.approval_id].summary
+
+    # Fixed allowlisted non-terminal GUI apps with NO args and NO paths stay Level 2
+    for safe_app in ("firefox-esr", "mousepad", "galculator"):
+        dec_ok = pm.evaluate("kali_open_application", {"application": safe_app, "args": []})
+        assert dec_ok.allowed is True and dec_ok.required_level == 2, f"Expected L2 allow for {safe_app}, got {dec_ok}"

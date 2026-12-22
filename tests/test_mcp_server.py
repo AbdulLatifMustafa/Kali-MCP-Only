@@ -139,7 +139,10 @@ def test_mcp_tool_flows_and_visual_change(tmp_config, session_mgr, fake_vbox, fa
     out_act = json.loads(_content(asyncio.run(server.call_tool("kali_get_active_window", {})))[0].text)
     assert out_act["ok"] is True and out_act["data"]["process"] == "qterminal"
 
-    out_app = json.loads(_content(asyncio.run(server.call_tool("kali_open_application", {"application": "xfce4-terminal"})))[0].text)
+    out_app_blk = json.loads(_content(asyncio.run(server.call_tool("kali_open_application", {"application": "xfce4-terminal"})))[0].text)
+    assert out_app_blk["ok"] is False and out_app_blk["error"]["required_level"] == 4
+
+    out_app = json.loads(_content(asyncio.run(server.call_tool("kali_open_application", {"application": "firefox-esr"})))[0].text)
     assert out_app["ok"] is True and out_app["data"]["pid"] == 9999
 
     # 5. Unauthorized command rejected at Level 2, creates approval_id
