@@ -175,11 +175,25 @@ def test_scope_enforces_nftables_in_guest_before_command(tmp_config, session_mgr
     assert r_fail["ok"] is False
     assert "nft" in r_fail["error"]["message"].lower() or "scope" in r_fail["error"]["message"].lower()
 
-    # 2. When nftables succeeds, it runs BEFORE the actual command
+    # 2. When read-only nft verification succeeds, it runs BEFORE the actual command (never nft -f)
     calls: list[str] = []
+    expected_rules = session_mgr.scope.render_nftables_rules()
+    expected_tag = session_mgr.scope.expected_nftables_comment()
+    assert f'comment "{expected_tag}"' in expected_rules
 
     def track_nft(cmd: str, **kw):
         calls.append(cmd)
+        if "nft list table inet kcu_scope" in cmd:
+            return GuestExecResult(
+                0,
+                "table inet kcu_scope {\n"
+                "  chain output {\n"
+                "    type filter hook output priority filter; policy drop;\n"
+                f'    counter packets 0 bytes 0 reject with icmpx admin-prohibited comment "{expected_tag}"\n'
+                "  }\n"
+                "}\n",
+                "",
+            )
         return orig_run(cmd, **kw)
 
     fake_guest.run_shell = track_nft
@@ -188,8 +202,89 @@ def test_scope_enforces_nftables_in_guest_before_command(tmp_config, session_mgr
     )))[0].text)
     assert r_ok["ok"] is True
     assert len(calls) >= 2
-    assert "nft" in calls[0] and "kcu_scope" in calls[0]
+    assert calls[0] == "sudo -n /usr/sbin/nft list table inet kcu_scope"
+    assert "nft -f" not in calls[0]
     assert "ls -la /tmp" in calls[-1]
+
+
+def test_ensure_guest_nftables_read_only_cases_and_no_caching(tmp_path: Path) -> None:
+    from kali_computer_use.guest_bridge import GuestExecResult
+    from kali_computer_use.security.scope_guard import ScopeGuard
+
+    sp = tmp_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32"],
+        "allowed_domains": ["localhost"],
+        "allowed_ports": [80, 8080],
+    }), encoding="utf-8")
+    sg = ScopeGuard(sp)
+    tag = sg.expected_nftables_comment()
+
+    class StubGuest:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.cmds: list[str] = []
+
+        def run_shell(self, cmd: str, **kw):
+            self.cmds.append(cmd)
+            return self.responses.pop(0)
+
+    good_out = (
+        "table inet kcu_scope {\n"
+        "  chain output {\n"
+        "    type filter hook output priority filter; policy drop;\n"
+        f'    counter packets 0 bytes 0 reject with icmpx admin-prohibited comment "{tag}"\n'
+        "  }\n"
+        "}\n"
+    )
+    stale_out = (
+        "table inet kcu_scope {\n"
+        "  chain output {\n"
+        "    type filter hook output priority filter; policy drop;\n"
+        '    counter packets 0 bytes 0 reject with icmpx admin-prohibited comment "kcu-0000000000000000"\n'
+        "  }\n"
+        "}\n"
+    )
+
+    # 1. Missing table -> fail closed
+    g_missing = StubGuest([GuestExecResult(1, "", "Error: No such file or directory")])
+    ok, msg = sg.ensure_guest_nftables(g_missing)
+    assert ok is False and "nft" in msg.lower()
+    assert g_missing.cmds == ["sudo -n /usr/sbin/nft list table inet kcu_scope"]
+
+    # 2. Stale hash -> fail closed
+    g_stale = StubGuest([GuestExecResult(0, stale_out, "")])
+    ok, msg = sg.ensure_guest_nftables(g_stale)
+    assert ok is False and tag in msg
+
+    # 3. sudo failure -> fail closed
+    g_sudo = StubGuest([GuestExecResult(1, "", "sudo: a password is required")])
+    ok, msg = sg.ensure_guest_nftables(g_sudo)
+    assert ok is False and "password" in msg.lower()
+
+    # 4. Matching table passes, and NO caching across calls (second call fails if rules disappear)
+    g_flip = StubGuest([
+        GuestExecResult(0, good_out, ""),
+        GuestExecResult(0, stale_out, ""),
+    ])
+    assert sg.ensure_guest_nftables(g_flip)[0] is True
+    assert sg.ensure_guest_nftables(g_flip)[0] is False
+    assert len(g_flip.cmds) == 2
+    assert all(c == "sudo -n /usr/sbin/nft list table inet kcu_scope" for c in g_flip.cmds)
+
+
+def test_kali_scope_apply_is_disabled_even_with_level4_approval(tmp_config, session_mgr, fake_guest) -> None:
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    r_req = json.loads(_content(asyncio.run(srv.call_tool("kali_scope_apply", {})))[0].text)
+    assert r_req["ok"] is False and r_req["error"]["required_level"] == 4
+    aid = r_req["error"]["approval_id"]
+    session_mgr.state.decide_approval(aid, approve=True)
+
+    r_app = json.loads(_content(asyncio.run(srv.call_tool("kali_scope_apply", {"approval_id": aid})))[0].text)
+    assert r_app["ok"] is False
+    assert "disabled" in r_app["error"]["message"].lower() or "root" in r_app["error"]["message"].lower()
+    assert not any("nft -f" in c for c, _ in fake_guest.commands)
 
 
 def test_command_allowlist_requires_level4_for_bypasses() -> None:

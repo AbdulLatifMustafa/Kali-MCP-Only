@@ -26,7 +26,7 @@ Most AI pentesting bridges only wrap raw shell commands over SSH and trust whate
 | Capability | What It Gives You |
 | :--- | :--- |
 | **Zero-SSH VM Control** | Full GUI, mouse, Unicode keyboard, window management, filesystem, process, network, and service control via `VBoxManage` + `GuestControl`. |
-| **Hard Scope Guard** | `config/scope.json` with HMAC-SHA256 signing (when `KCU_SCOPE_SECRET` is set), time windows, allowed CIDRs/domains/ports, and mandatory guest `nftables` egress rules applied (idempotently, failing closed) before commands/scans run. **External DNS (port 53) is blocked by default** unless `allowed_dns_resolvers` is set; concrete `allowed_domains` are enforced via `allowed_domain_ips` (or resolver IPs). Command regex/target parsing (incl. `ssh`, `dig`, IPv6, bare hostnames, hex/dec/oct/URL/base64, fail-closed on unparsed network targets) is a **best-effort pre-filter only — not the security boundary**. Optional `ip netns` script is available via `scope netns`. |
+| **Hard Scope Guard** | `config/scope.json` with HMAC-SHA256 signing (when `KCU_SCOPE_SECRET` is set), time windows, allowed CIDRs/domains/ports, and mandatory **read-only verification** of root-managed guest `nftables` rules (`sudo -n /usr/sbin/nft list table inet kcu_scope`) before every command/scan with no caching. Fails closed unless `policy drop` and the `comment "kcu-<sha256[:16]>"` tag matching the current rendered rules are present; `kali_scope_apply` is disabled (applying rules is a human root step). **External DNS (port 53) is blocked by default** unless `allowed_dns_resolvers` is set; concrete `allowed_domains` are enforced via `allowed_domain_ips` (or resolver IPs). Command regex/target parsing (incl. `ssh`, `dig`, IPv6, bare hostnames, hex/dec/oct/URL/base64, fail-closed on unparsed network targets) is a **best-effort pre-filter only — not the security boundary**. Optional `ip netns` script is available via `scope netns`. |
 | **Structured Parsers** | Normalized JSON parsers for `nmap` (XML/text), `curl` (headers, cookies, security headers, Shannon entropy), `whatweb`, `nikto`, and `robots.txt`. |
 | **Proof-Driven Verification** | State machine (`HYPOTHESIS → OBSERVED → REPRODUCED → VERIFIED / REFUTED / REMEDIATED / INCONCLUSIVE`), Negative Control (Jaccard k-shingles), Soft-404 filtering, Modified Z-Score (`MAD`), and real Evidence Gate (captures outgoing request from `curl -v` / `nmap` command and verifies the SHA-256 hash chain before allowing `VERIFIED`). Unhealthy responses (`0`, `429`, `5xx`) or missing/non-comparable baselines return `INCONCLUSIVE` without mutating stored state; `cookie_missing_flags` retests require the cookie to be present with secure flags (absence returns `INCONCLUSIVE`); `nmap` findings verify from structured `host`/`port`. **Known beta limitation:** a WAF/block page returning HTTP `200` with missing security headers is not yet distinguished from the original baseline body. |
 | **Cryptographic Evidence** | SQLite WAL database (14 tables) with tamper-evident **SHA-256 hash chains** and **Ed25519 asymmetric signatures** on every PoC bundle. |
@@ -74,13 +74,47 @@ $env:KCU_GUEST_PASSWORD = "<your_vm_password>"
 $env:KCU_SCOPE_SECRET = "<your_random_scope_secret>"
 ```
 
-### 3. Connect Your AI Client
+### 3. Install Root-Managed `nftables` Scope in Kali (Least Privilege)
+Do **not** run the MCP guest bridge as a user in the `sudo` group. Export rules as UTF-8 LF on Windows (PowerShell 5.1 `>` writes UTF-16, which `nft` cannot parse):
+```powershell
+$env:PYTHONPATH='src'
+$rules = .\.venv\Scripts\python.exe -m kali_computer_use scope rules
+[IO.File]::WriteAllText("$PWD\kcu_scope.nft", ($rules -join "`n") + "`n")
+```
+Copy `kcu_scope.nft` to Kali, then apply it as **root** and grant a dedicated unprivileged `kcu-agent` user read-only inspection only (`kali_scope_apply` is intentionally disabled):
+```bash
+sudo adduser kcu-agent          # do NOT add to the sudo group
+sudo install -D -m 600 -o root kcu_scope.nft /etc/kcu/scope.nft
+
+sudo tee /etc/systemd/system/kcu-scope.service >/dev/null <<'EOF'
+[Unit]
+Description=KCU egress scope
+Before=network-pre.target
+Wants=network-pre.target
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/kcu/scope.nft
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl enable --now kcu-scope
+
+echo 'kcu-agent ALL=(root) NOPASSWD: /usr/sbin/nft list table inet kcu_scope' | sudo tee /etc/sudoers.d/kcu-scope
+sudo chmod 440 /etc/sudoers.d/kcu-scope && sudo visudo -c
+```
+If you also need GUI/desktop control, log `kcu-agent` into the Kali desktop session. Whenever `config/scope.json` changes, re-export `kcu_scope.nft` and reload `kcu-scope.service` as root so the `kcu-<sha256[:16]>` reject-rule comment matches.
+
+### 4. Connect Your AI Client
 Copy a template from [`examples/mcp-configs/`](examples/mcp-configs/) and replace `<PATH_TO_REPO>`:
 - [`claude_desktop_config.example.json`](examples/mcp-configs/claude_desktop_config.example.json)
 - [`cursor_mcp.example.json`](examples/mcp-configs/cursor_mcp.example.json)
 - [`antigravity_mcp.example.json`](examples/mcp-configs/antigravity_mcp.example.json)
 
-### 4. Launch the Live Monitor & CLI
+### 5. Launch the Live Monitor & CLI
 Double-click **`start_mcp_server.cmd`** (or run `monitor.cmd`).
 - When **double-clicked**, it opens the live ANSI monitor displaying every AI ↔ MCP call, redacted parameters, response preview, errors, and approval prompts.
 - When **spawned by an AI client**, it automatically switches to pure MCP `stdio` mode.

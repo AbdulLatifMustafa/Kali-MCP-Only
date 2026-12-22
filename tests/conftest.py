@@ -103,6 +103,7 @@ class FakeGuestBridge:
         self.ready = ready
         self.commands: list[tuple[str, bool]] = []
         self.unicode_texts: list[tuple[str, bool]] = []
+        self._nft_scope: Any | None = None
 
     def is_configured(self) -> bool:
         return self.ready
@@ -118,6 +119,18 @@ class FakeGuestBridge:
 
     def run_shell(self, command: str, *, timeout_sec: float | None = None, with_gui_env: bool = False, max_output_bytes: int | None = None) -> GuestExecResult:
         self.commands.append((command, with_gui_env))
+        if command == "sudo -n /usr/sbin/nft list table inet kcu_scope" and self._nft_scope is not None:
+            tag = self._nft_scope.expected_nftables_comment()
+            return GuestExecResult(
+                0,
+                "table inet kcu_scope {\n"
+                "  chain output {\n"
+                "    type filter hook output priority filter; policy drop;\n"
+                f'    counter packets 0 bytes 0 reject with icmpx admin-prohibited comment "{tag}"\n'
+                "  }\n"
+                "}\n",
+                "",
+            )
         if "getactivewindow" in command:
             return GuestExecResult(0, '{"window_id": "12345", "title": "Terminal", "pid": 4242, "process": "qterminal"}', "")
         if "wmctrl -lp" in command:
@@ -164,4 +177,6 @@ def fake_guest() -> FakeGuestBridge:
 def session_mgr(tmp_config: AppConfig, fake_vbox: FakeVBoxAdapter, fake_guest: FakeGuestBridge) -> SessionManager:
     state = ControlStateStore(tmp_config.state_file, default_permission_level=2)
     audit = AuditLogger(tmp_config.audit_log_file, max_bytes=65536, backup_count=2)
-    return SessionManager(tmp_config, vbox=fake_vbox, guest=fake_guest, state_store=state, audit=audit)
+    mgr = SessionManager(tmp_config, vbox=fake_vbox, guest=fake_guest, state_store=state, audit=audit)
+    fake_guest._nft_scope = mgr.scope
+    return mgr

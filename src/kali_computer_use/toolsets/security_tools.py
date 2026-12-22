@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -28,17 +27,14 @@ class SecurityToolset(BaseToolRegistrar):
 
             return self.guarded_call("kali_scope_status", {}, _op)
 
-        @server.tool(name="kali_scope_apply", description="Apply strict nftables egress scope inside Kali VM (Level 4 approval required).")
+        @server.tool(name="kali_scope_apply", description="Disabled: applying nftables scope rules is a human root step (see README).")
         def kali_scope_apply(approval_id: str | None = None) -> str:
             def _op() -> dict[str, Any]:
-                if not mgr.scope.enabled:
-                    raise ValueError("scope.json is not enabled")
-                sig_ok, sig_msg = mgr.scope.verify_signature()
-                if not sig_ok:
-                    raise ValueError(f"Scope signature invalid: {sig_msg}")
-                b64 = base64.b64encode(mgr.scope.render_nftables_rules().encode("utf-8")).decode("ascii")
-                r = mgr.guest.run_shell(f"printf '%s' '{b64}' | base64 -d > /tmp/kcu_scope.nft && nft -f /tmp/kcu_scope.nft && nft list table inet kcu_scope", timeout_sec=15.0)
-                return {"returncode": r.returncode, "applied": r.returncode == 0, "stdout": r.stdout, "stderr": r.stderr}
+                raise PermissionError(
+                    "kali_scope_apply is disabled: applying nftables scope rules must be done by a human root operator "
+                    "(e.g. install /etc/kcu/scope.nft and enable kcu-scope.service). "
+                    "The MCP server only verifies the active table read-only via `sudo -n /usr/sbin/nft list table inet kcu_scope`."
+                )
 
             return self.guarded_call("kali_scope_apply", {}, _op, approval_id=approval_id)
 

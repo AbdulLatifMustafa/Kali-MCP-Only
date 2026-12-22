@@ -440,7 +440,12 @@ class ScopeGuard:
         return ScopeCheckResult(True, "all_targets_in_scope", targets)
 
     def ensure_guest_nftables(self, guest: Any) -> tuple[bool, str]:
-        """Apply kcu_scope nftables rules inside the Kali guest (fails closed on any error)."""
+        """Verify active kcu_scope nftables rules in read-only mode (never applies rules).
+
+        Runs `sudo -n /usr/sbin/nft list table inet kcu_scope` on every call (no caching)
+        and fails closed unless `policy drop` and the expected `comment "kcu-<hash>"`
+        matching the currently rendered rules are present on the reject rule.
+        """
         self._maybe_reload()
         if not self.enabled:
             return True, "scope_guard_disabled"
@@ -450,21 +455,41 @@ class ScopeGuard:
         win_ok, win_msg = self._check_time_window()
         if not win_ok:
             return False, win_msg
-        rules = self.render_nftables_rules()
-        b64 = base64.b64encode(rules.encode("utf-8")).decode("ascii")
-        cmd = (
-            f"printf '%s' '{b64}' | base64 -d > /tmp/kcu_scope.nft "
-            "&& nft -f /tmp/kcu_scope.nft "
-            "&& nft list table inet kcu_scope >/dev/null"
-        )
+
+        expected_tag = self.expected_nftables_comment()
+        cmd = "sudo -n /usr/sbin/nft list table inet kcu_scope"
         try:
             res = guest.run_shell(cmd, timeout_sec=15.0)
         except Exception as exc:
-            return False, f"nftables enforcement error: {exc}"
+            return False, f"nftables verification error: {exc}"
         if getattr(res, "returncode", 1) != 0:
             err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "non-zero exit").strip()
-            return False, f"nftables enforcement failed: {err}"
-        return True, "nftables_enforced"
+            return False, f"nftables verification failed: {err}"
+        out = str(getattr(res, "stdout", "") or "")
+        if "policy drop" not in out:
+            return False, "nftables verification failed: missing 'policy drop' in inet kcu_scope"
+        tag_re = re.compile(rf'reject\b[^\n]*comment\s+"{re.escape(expected_tag)}"')
+        if not tag_re.search(out):
+            return False, (
+                f"nftables verification failed: expected reject rule comment '{expected_tag}' not found "
+                "(table missing, stale, or modified — apply updated kcu_scope.nft as root)"
+            )
+        return True, f"nftables_verified:{expected_tag}"
+
+    def expected_nftables_comment(
+        self,
+        *,
+        resolve_domains: bool = False,
+        resolver_fn: Callable[[str], list[str]] | None = None,
+    ) -> str:
+        """Return the `kcu-<sha256[:16]>` comment tag computed over rules without the comment."""
+        raw_rules = self._render_nftables_rules_raw(
+            resolve_domains=resolve_domains,
+            resolver_fn=resolver_fn,
+            reject_comment=None,
+        )
+        digest = hashlib.sha256(raw_rules.encode("utf-8")).hexdigest()[:16]
+        return f"kcu-{digest}"
 
     @staticmethod
     def _default_resolve_domain(domain: str) -> list[str]:
@@ -482,19 +507,14 @@ class ScopeGuard:
                     ips.append(ip_s)
         return ips
 
-    def render_nftables_rules(
+    def _render_nftables_rules_raw(
         self,
         *,
         resolve_domains: bool = False,
         resolver_fn: Callable[[str], list[str]] | None = None,
+        reject_comment: str | None = None,
     ) -> str:
-        """Generate an idempotent egress nftables ruleset inside Kali.
-
-        - Restricts DNS (port 53) strictly to `allowed_dns_resolvers` (no wildcard DNS allow).
-        - Handles concrete `allowed_domains` using static `allowed_domain_ips` or `resolver_fn`
-          (and skips any resolved IP matching `blocked_cidrs`).
-        - Wildcard domains cannot be enforced directly by nftables and are commented as such.
-        """
+        """Build the nftables ruleset text, optionally attaching a comment to the reject rule."""
         self._maybe_reload()
         v4_allowed = [str(n) for n in self._allowed_networks() if n.version == 4]
         v4_blocked = [str(n) for n in self._blocked_networks() if n.version == 4]
@@ -580,10 +600,39 @@ class ScopeGuard:
                         seen_v6.add(cidr)
                         lines.append(f"    ip6 daddr {cidr} limit rate {rate}/second accept # domain:{dom}")
 
-        lines.append("    counter reject with icmpx type admin-prohibited")
+        if reject_comment:
+            lines.append(f'    counter reject with icmpx type admin-prohibited comment "{reject_comment}"')
+        else:
+            lines.append("    counter reject with icmpx type admin-prohibited")
         lines.append("  }")
         lines.append("}")
         return "\n".join(lines) + "\n"
+
+    def render_nftables_rules(
+        self,
+        *,
+        resolve_domains: bool = False,
+        resolver_fn: Callable[[str], list[str]] | None = None,
+    ) -> str:
+        """Generate an idempotent egress nftables ruleset with a SHA-256 tag on the reject rule.
+
+        The comment `kcu-<sha256[:16]>` is computed over the exact ruleset without the comment.
+        - Restricts DNS (port 53) strictly to `allowed_dns_resolvers` (no wildcard DNS allow).
+        - Handles concrete `allowed_domains` using static `allowed_domain_ips` or `resolver_fn`
+          (and skips any resolved IP matching `blocked_cidrs`).
+        - Wildcard domains cannot be enforced directly by nftables and are commented as such.
+        """
+        raw = self._render_nftables_rules_raw(
+            resolve_domains=resolve_domains,
+            resolver_fn=resolver_fn,
+            reject_comment=None,
+        )
+        tag = f"kcu-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]}"
+        return self._render_nftables_rules_raw(
+            resolve_domains=resolve_domains,
+            resolver_fn=resolver_fn,
+            reject_comment=tag,
+        )
 
     def status(self) -> dict[str, Any]:
         self._maybe_reload()
