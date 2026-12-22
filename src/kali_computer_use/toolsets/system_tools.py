@@ -68,6 +68,7 @@ class SystemToolset(BaseToolRegistrar):
                 "kali_write_file", {"path": path, "size": len(content), "append": append},
                 lambda: mgr.ops.write_file(path, content, append=append, create_parents=create_parents),
                 approval_id=approval_id,
+                auth_params={"path": path, "content": content, "append": append, "create_parents": create_parents},
             )
 
         @server.tool(name="kali_search_files", description="Search files by name pattern or inside contents inside Kali.")
@@ -90,6 +91,7 @@ class SystemToolset(BaseToolRegistrar):
                 "kali_copy_from", {"guest_path": guest_path, "host_path": host_path, "recursive": recursive},
                 lambda: mgr.ops.copy_from(guest_path, host_path, timeout_sec=timeout_sec, recursive=recursive),
                 approval_id=approval_id,
+                auth_params={"guest_path": guest_path, "host_path": host_path, "recursive": recursive, "timeout_sec": timeout_sec},
             )
 
         @server.tool(name="kali_copy_to", description="Copy binary/text file or directory from host to Kali guest (Level 4 for system paths).")
@@ -101,6 +103,7 @@ class SystemToolset(BaseToolRegistrar):
                 "kali_copy_to", {"host_path": host_path, "guest_path": guest_path, "recursive": recursive},
                 lambda: mgr.ops.copy_to(host_path, guest_path, timeout_sec=timeout_sec, recursive=recursive),
                 approval_id=approval_id,
+                auth_params={"host_path": host_path, "guest_path": guest_path, "recursive": recursive, "timeout_sec": timeout_sec},
             )
 
         # --- System, Network, Service & Execution (5) ---

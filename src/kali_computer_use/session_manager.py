@@ -144,10 +144,12 @@ class SessionManager:
         approval_id: str | None = None,
         requires_unpaused: bool = False,
         is_input_action: bool = False,
+        auth_params: dict[str, Any] | None = None,
     ) -> tuple[T, dict[str, Any]]:
         """Enforce E-Stop, Pause, Permissions, and Audit Logging around every tool call."""
         t0 = time.perf_counter()
-        decision = self.permissions.evaluate(tool_name, params, approval_id=approval_id)
+        eval_params = auth_params if auth_params is not None else params
+        decision = self.permissions.evaluate(tool_name, eval_params, approval_id=approval_id)
 
         if not decision.allowed:
             dur = (time.perf_counter() - t0) * 1000.0

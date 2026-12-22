@@ -132,4 +132,9 @@ class SecurityToolset(BaseToolRegistrar):
                     capture_screenshot=capture_screenshot, export_format=export_format, nikto_maxtime=nikto_maxtime,
                 ),
                 approval_id=approval_id,
+                auth_params={
+                    "goal": goal, "target_url": target_url, "tools": tools,
+                    "verify_top_n": verify_top_n, "capture_screenshot": capture_screenshot,
+                    "export_format": export_format, "nikto_maxtime": nikto_maxtime,
+                },
             )

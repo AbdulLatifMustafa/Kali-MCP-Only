@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .state import ControlStateStore
+from .state import ControlStateStore, compute_params_sha256
 
 LEVEL_NAMES = {
     1: "Read Only",
@@ -232,8 +232,12 @@ class PermissionManager:
                 required_level = 4
                 sensitive_reason = f"sensitive application launch ({app})"
 
-        # Check explicit one-time human approval token
-        if approval_id and self.state_store.consume_approval(approval_id, tool_name):
+        params_hash = compute_params_sha256(params)
+
+        # Check explicit one-time human approval token bound to tool_name + canonical full parameters
+        if approval_id and self.state_store.consume_approval(
+            approval_id, tool_name, params_sha256=params_hash
+        ):
             return PermissionDecision(
                 allowed=True,
                 required_level=required_level,
@@ -280,6 +284,7 @@ class PermissionManager:
                 permission_level=3,
                 reason="Command execution requires explicit human approval at Level 2",
                 summary=summary,
+                params_sha256=params_hash,
             )
             return PermissionDecision(
                 allowed=False,
@@ -302,6 +307,7 @@ class PermissionManager:
             permission_level=4,
             reason=f"Level 4 ({LEVEL_NAMES[4]}): {detail}",
             summary=summary,
+            params_sha256=params_hash,
         )
         return PermissionDecision(
             allowed=False,

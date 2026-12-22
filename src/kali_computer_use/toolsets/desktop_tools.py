@@ -231,6 +231,7 @@ class DesktopToolset(BaseToolRegistrar):
                 {"action": action, "output_path": output_path, "framerate": framerate},
                 lambda: mgr.ops.record_screen(action=action, output_path=output_path, framerate=framerate, crf=crf, draw_mouse=draw_mouse, display=display),
                 approval_id=approval_id,
+                auth_params={"action": action, "output_path": output_path, "framerate": framerate, "crf": crf, "draw_mouse": draw_mouse, "display": display},
             )
 
         # --- Mouse (5) ---
@@ -277,6 +278,7 @@ class DesktopToolset(BaseToolRegistrar):
             return self.guarded_call(
                 "kali_type_text", {"text_len": len(text), "press_enter": press_enter},
                 lambda: mgr.inputs.type_text(text, press_enter=press_enter), is_input_action=True,
+                auth_params={"text": text, "press_enter": press_enter},
             )
 
         @server.tool(name="kali_press_key", description="Press a single key (e.g. 'enter', 'esc') or chord (e.g. 'ctrl+c').")

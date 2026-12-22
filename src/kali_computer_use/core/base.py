@@ -70,6 +70,7 @@ class BaseToolRegistrar(ABC):
         approval_id: str | None = None,
         requires_unpaused: bool = False,
         is_input_action: bool = False,
+        auth_params: dict[str, Any] | None = None,
     ) -> str:
         """Run fn under SessionManager guards and return a standardized JSON envelope."""
         try:
@@ -80,6 +81,7 @@ class BaseToolRegistrar(ABC):
                 approval_id=approval_id,
                 requires_unpaused=requires_unpaused,
                 is_input_action=is_input_action,
+                auth_params=auth_params,
             )
             return ok_json(res, meta)
         except Exception as exc:

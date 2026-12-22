@@ -7,6 +7,8 @@ Antigravity or the MCP server becomes unresponsive.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -29,6 +31,18 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def compute_params_sha256(params: dict[str, Any] | None) -> str:
+    """Return canonical SHA-256 hex digest binding approvals to exact parameters."""
+    canonical = json.dumps(
+        params or {},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
 class PendingApproval(BaseModel):
     approval_id: str
     tool_name: str
@@ -37,6 +51,7 @@ class PendingApproval(BaseModel):
     summary: str
     created_at: str
     expires_at: float
+    params_sha256: str = ""
     status: str = "pending"  # pending | approved | denied | expired
     decided_at: str | None = None
     decided_by: str | None = None
@@ -245,7 +260,10 @@ class ControlStateStore:
         reason: str,
         summary: str,
         ttl_sec: float = 300.0,
+        params_sha256: str = "",
+        params: dict[str, Any] | None = None,
     ) -> PendingApproval:
+        bound_hash = params_sha256 or (compute_params_sha256(params) if params is not None else "")
         approval = PendingApproval(
             approval_id=secrets.token_hex(6),
             tool_name=tool_name,
@@ -254,6 +272,7 @@ class ControlStateStore:
             summary=summary[:500],
             created_at=utc_now_iso(),
             expires_at=time.time() + ttl_sec,
+            params_sha256=bound_hash,
         )
 
         def _mutate(d: ControlStateData) -> None:
@@ -283,8 +302,22 @@ class ControlStateStore:
         self.update(_mutate)
         return result[0]
 
-    def consume_approval(self, approval_id: str, tool_name: str) -> bool:
-        """Consume an approved token exactly once for the matching tool."""
+    def consume_approval(
+        self,
+        approval_id: str,
+        tool_name: str,
+        params_sha256: str | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> bool:
+        """Consume an approved token exactly once for the matching tool and canonical parameters."""
+        if params_sha256 is not None:
+            expected_hash = params_sha256
+        elif params is not None:
+            expected_hash = compute_params_sha256(params)
+        else:
+            # Fail closed: never consume without parameter binding
+            return False
+
         ok = False
 
         def _mutate(d: ControlStateData) -> None:
@@ -293,6 +326,10 @@ class ControlStateStore:
             if not app:
                 return
             if app.tool_name != tool_name:
+                return
+            if not app.params_sha256 or not expected_hash:
+                return
+            if not hmac.compare_digest(app.params_sha256, expected_hash):
                 return
             if app.status != "approved":
                 return
