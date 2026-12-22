@@ -6,6 +6,10 @@
   "valid_until": "2027-12-31T23:59:59Z",
   "allowed_cidrs": ["127.0.0.1/32", "::1/128"],
   "allowed_domains": ["localhost", "authorized-lab.local"],
+  "allowed_domain_ips": {
+    "authorized-lab.local": ["127.0.0.1"]
+  },
+  "allowed_dns_resolvers": ["10.0.2.3"],
   "blocked_cidrs": ["169.254.169.254/32"],
   "allowed_ports": [80, 443, 8000, 8080, 8443, 18080],
   "max_requests_per_sec": 20,
