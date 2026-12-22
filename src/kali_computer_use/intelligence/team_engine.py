@@ -172,17 +172,19 @@ class EngineeringTeamEngine:
                     "status": vr["status"],
                     "confidence": vr["confidence_score"],
                 })
-                # Auto-learn from every verification outcome!
-                lsn = self.learn_feedback(
-                    topic=cand["category"],
-                    lesson=f"Verification of '{cand['title']}' ended as {vr['status']} (conf={vr['confidence_score']:.2f}).",
-                    tool_name="kali_verify_finding",
-                    workflow_type=plan["workflow_type"],
-                    outcome="verified" if vr["status"] == "VERIFIED" else "refuted",
-                    confidence_boost=0.12 if vr["status"] == "VERIFIED" else -0.10,
-                    source="auto_verifier",
-                )
-                new_lessons.append(lsn)
+                # Auto-learn only from decisive outcomes, never persisting target-controlled text
+                status = vr["status"]
+                if status in ("VERIFIED", "REFUTED"):
+                    lsn = self.learn_feedback(
+                        topic=cand["category"],
+                        lesson=f"Verification of a '{cand['category']}' finding ended as {status}.",
+                        tool_name="kali_verify_finding",
+                        workflow_type=plan["workflow_type"],
+                        outcome="verified" if status == "VERIFIED" else "refuted",
+                        confidence_boost=0.12 if status == "VERIFIED" else -0.10,
+                        source="auto_verifier",
+                    )
+                    new_lessons.append(lsn)
             except Exception as exc:
                 verified_results.append({"finding_id": cand["finding_id"], "status": "error", "error": str(exc)})
         role_logs.append({
