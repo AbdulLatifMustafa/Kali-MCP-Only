@@ -26,9 +26,9 @@ Most AI pentesting bridges only wrap raw shell commands over SSH and trust whate
 | Capability | What It Gives You |
 | :--- | :--- |
 | **Zero-SSH VM Control** | Full GUI, mouse, Unicode keyboard, window management, filesystem, process, network, and service control via `VBoxManage` + `GuestControl`. |
-| **Hard Scope Guard** | `config/scope.json` with HMAC-SHA256 signing, time windows, allowed CIDRs/domains/ports, anti-evasion decoding (hex/decimal/octal/URL/base64), and optional `nftables` / `ip netns` egress isolation. |
+| **Hard Scope Guard** | `config/scope.json` with HMAC-SHA256 signing (when `KCU_SCOPE_SECRET` is set), time windows, allowed CIDRs/domains/ports, and mandatory guest `nftables` egress rules applied (idempotently, failing closed) before commands/scans run. Command regex/target parsing (incl. `ssh`, `dig`, IPv6, bare hostnames, hex/dec/oct/URL/base64, fail-closed on unparsed network targets) is a **best-effort pre-filter only — not the security boundary**. Optional `ip netns` script is available via `scope netns`. |
 | **Structured Parsers** | Normalized JSON parsers for `nmap` (XML/text), `curl` (headers, cookies, security headers, Shannon entropy), `whatweb`, `nikto`, and `robots.txt`. |
-| **Proof-Driven Verification** | State machine (`HYPOTHESIS → OBSERVED → REPRODUCED → VERIFIED / REFUTED / REMEDIATED`), Negative Control (Jaccard k-shingles), Soft-404 filtering, Modified Z-Score (`MAD`), and strict Evidence Gate. |
+| **Proof-Driven Verification** | State machine (`HYPOTHESIS → OBSERVED → REPRODUCED → VERIFIED / REFUTED / REMEDIATED / INCONCLUSIVE`), Negative Control (Jaccard k-shingles), Soft-404 filtering, Modified Z-Score (`MAD`), and real Evidence Gate (captures outgoing request from `curl -v` / `nmap` command and verifies the SHA-256 hash chain before allowing `VERIFIED`). Unreachable targets return `INCONCLUSIVE` without mutating stored state; `nmap` findings verify from structured `host`/`port`. |
 | **Cryptographic Evidence** | SQLite WAL database (14 tables) with tamper-evident **SHA-256 hash chains** and **Ed25519 asymmetric signatures** on every PoC bundle. |
 | **Zero-LLM Inference** | Bayesian Log-Odds confidence scoring with **Brier Score / ECE / Temperature Calibration**, Attack Graph correlation, Composite Risk Score, Drift deltas, and offline CWE/OWASP/MITRE + **Sigma & Suricata** rule generation. |
 | **AI-Learning Team** | Full 58-tool engineering catalog, live Kali CLI discovery, tool reliability telemetry, persistent lessons (`kali_learn_feedback`), and 5-role `kali_team_run` orchestration. |
@@ -109,9 +109,12 @@ Double-click **`start_mcp_server.cmd`** (or run `monitor.cmd`).
 | Level | Name | Behavior | Examples |
 | :---: | :--- | :--- | :--- |
 | **1** | Read Only | Auto-approved | Screenshots, logs, scope status, findings, reports, `kali_emergency_stop` |
-| **2** | Desktop Interaction | Auto-approved at ≥ L2 | Mouse, keyboard, hotkeys, window focus, launching standard apps |
-| **3** | Standard Execution | Auto-approved at ≥ L3 | Scoped commands, parsed scans, verification, screen recording, batch runs |
-| **4** | Sensitive / Irreversible | **Always requires one-time `approval_id`** | `rm`, `sudo`, `chmod`, `apt install`, `reboot`, `/etc` writes, `kali_scope_apply` |
+| **2** | Desktop Interaction | Auto-approved at ≥ L2 (non-terminal windows only) | Left-click/scroll/move, window focus, keyboard/middle-or-right-click **only** when active window is verified non-terminal |
+| **3** | Standard Execution | Auto-approved at ≥ L3 | Small **read-only command allowlist** (`ls`, `whoami`, `cat`, `grep`, `systemctl status`, `nft list`, etc.), parsed scans, verification, screen recording |
+| **4** | Sensitive / Irreversible | **Always requires one-time `approval_id` bound to SHA-256 of canonical full params** | Any command outside the read-only allowlist (`rm`, `find`, `xargs`, `python -c`, `cp`, `truncate`, shell chaining/redirection, etc.), keyboard/paste input when focused window is a terminal or unidentified, `/etc` writes, `kali_scope_apply` |
+
+> [!WARNING]
+> **Host-shell trust boundary:** Control state and approvals live in `data/state.json`. The MCP server exposes no tools to raise levels, approve requests, resume pause, or reset Emergency Stop, and `kali_copy_from` blocks overwriting control files. However, if the AI client also has access to a local **host shell** running as the same OS user, it could invoke the CLI (`approve.cmd`, `python -m kali_computer_use level|approve`) or edit `data/state.json` directly. Enforce OS-level user separation or file ACLs if host-shell access is granted.
 
 ---
 
