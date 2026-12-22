@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kali-mcp-only"
-version = "1.4.0"
-description = "Minimal standalone MCP server (44 tools) for Kali Linux Purple VirtualBox control."
+version = "3.0.0"
+description = "Proof-driven MCP server (58 tools) for Kali Linux Purple VirtualBox control."
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.20",

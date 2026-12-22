@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="kali-mcp-only", parents=[parent])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("server", parents=[parent], help="Run the MCP stdio server (44 tools)")
+    sub.add_parser("server", parents=[parent], help="Run the MCP stdio server (58 tools)")
     p_auto = sub.add_parser("auto", parents=[parent], help="Run live monitor if interactive CMD, else MCP stdio server")
     p_auto.add_argument("--watch", action="append", default=[], help="Extra audit.jsonl file path(s) to tail in monitor mode")
     p_auto.add_argument("--history", type=int, default=10, help="Number of recent events to display in monitor mode")

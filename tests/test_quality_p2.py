@@ -50,3 +50,24 @@ def test_render_nftables_rules_is_idempotent(tmp_path: Path) -> None:
     assert lines[1] == "flush table inet kcu_scope"
     assert lines[2] == "table inet kcu_scope {"
     assert any("ip6 daddr fd00::/64" in ln for ln in lines)
+
+
+def test_version_and_tool_count_metadata_consistent() -> None:
+    import re
+    import tomllib
+
+    from kali_computer_use import __version__
+    from kali_computer_use.permissions import TOOL_LEVELS
+
+    root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == __version__ == "3.0.0"
+    assert f"{len(TOOL_LEVELS)} tools" in pyproject["project"]["description"]
+
+    main_src = (root / "src" / "kali_computer_use" / "__main__.py").read_text(encoding="utf-8")
+    assert "44 tools" not in main_src
+    assert f"{len(TOOL_LEVELS)} tools" in main_src
+
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert f"{len(TOOL_LEVELS)} tools" in readme
+    assert "58" in re.search(r"MCP%20Tools-(\d+)", readme).group(1)
