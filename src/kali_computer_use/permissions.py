@@ -341,6 +341,53 @@ _TERMINAL_TITLE_RE = re.compile(
 )
 
 
+_KEY_ALIASES = {
+    "control": "ctrl",
+    "lctrl": "ctrl",
+    "rctrl": "ctrl",
+    "lalt": "alt",
+    "ralt": "alt",
+    "lshift": "shift",
+    "rshift": "shift",
+    "meta": "super",
+    "win": "super",
+    "cmd": "super",
+    "command": "super",
+    "super_l": "super",
+    "super_r": "super",
+}
+_DANGEROUS_HOTKEY_CHORDS = frozenset({
+    frozenset({"ctrl", "alt", "t"}),
+    frozenset({"ctrl", "shift", "t"}),
+    frozenset({"alt", "f2"}),
+    frozenset({"alt", "f3"}),
+    frozenset({"ctrl", "v"}),
+    frozenset({"ctrl", "shift", "v"}),
+    frozenset({"shift", "insert"}),
+    frozenset({"ctrl", "alt", "del"}),
+    frozenset({"ctrl", "alt", "delete"}),
+})
+
+
+def is_dangerous_hotkey(keys: list[str] | tuple[str, ...]) -> tuple[bool, str | None]:
+    """Flag shortcuts that open launchers/terminals/run-dialogs, switch VTs, or paste clipboard."""
+    norm = {_KEY_ALIASES.get(str(k).strip().lower(), str(k).strip().lower()) for k in keys if str(k).strip()}
+    if not norm:
+        return True, "empty hotkey"
+    if "super" in norm:
+        return True, f"launcher shortcut ({'+'.join(sorted(norm))})"
+    chord = frozenset(norm)
+    if chord in _DANGEROUS_HOTKEY_CHORDS:
+        return True, f"launcher/terminal/paste shortcut ({'+'.join(sorted(norm))})"
+    if {"ctrl", "alt"}.issubset(norm) and any(re.fullmatch(r"f([1-9]|1[0-2])", k) for k in norm):
+        return True, f"virtual-terminal switch shortcut ({'+'.join(sorted(norm))})"
+    return False, None
+
+
+def _has_non_ascii_text(text: str) -> bool:
+    return any(ord(ch) > 127 for ch in text)
+
+
 def is_terminal_or_unknown_window(info: dict[str, Any] | None) -> tuple[bool, str | None]:
     """Return (requires_level4, reason) for keyboard/paste targeting a window.
 
@@ -420,10 +467,33 @@ class PermissionManager:
         elif tool_name == "kali_copy_to":
             target_path = str(params.get("guest_path", ""))
             required_level, sensitive_reason = classify_write_path(target_path)
-        elif tool_name in ("kali_type_text", "kali_press_key", "kali_hotkey"):
-            need_l4, why = self._check_active_window_for_input(tool_name)
-            if need_l4:
-                required_level, sensitive_reason = 4, why
+        elif tool_name == "kali_type_text":
+            txt = str(params.get("text", ""))
+            if _has_non_ascii_text(txt):
+                required_level, sensitive_reason = 4, "kali_type_text: Unicode typing uses X11 clipboard paste"
+            else:
+                need_l4, why = self._check_active_window_for_input(tool_name)
+                if need_l4:
+                    required_level, sensitive_reason = 4, why
+        elif tool_name == "kali_press_key":
+            raw_key = str(params.get("key", ""))
+            parts = [p.strip() for p in raw_key.split("+") if p.strip()]
+            bad_hk, hk_why = is_dangerous_hotkey(parts) if len(parts) > 1 or parts and _KEY_ALIASES.get(parts[0].lower(), parts[0].lower()) == "super" else (False, None)
+            if bad_hk:
+                required_level, sensitive_reason = 4, f"kali_press_key: {hk_why}"
+            else:
+                need_l4, why = self._check_active_window_for_input(tool_name)
+                if need_l4:
+                    required_level, sensitive_reason = 4, why
+        elif tool_name == "kali_hotkey":
+            keys = params.get("keys") or []
+            bad_hk, hk_why = is_dangerous_hotkey([str(k) for k in keys] if isinstance(keys, (list, tuple)) else [str(keys)])
+            if bad_hk:
+                required_level, sensitive_reason = 4, f"kali_hotkey: {hk_why}"
+            else:
+                need_l4, why = self._check_active_window_for_input(tool_name)
+                if need_l4:
+                    required_level, sensitive_reason = 4, why
         elif tool_name in ("kali_mouse_click", "kali_mouse_double_click", "kali_mouse_drag"):
             btn = str(params.get("button", "left")).strip().lower()
             if btn in ("middle", "right"):
@@ -451,16 +521,42 @@ class PermissionManager:
                     focus_changed = True
                     if app.lower() in _TERMINAL_PROCESS_NAMES or _TERMINAL_TITLE_RE.search(app):
                         focus_target_terminal = True
+                elif stype in ("mouse_click", "mouse_double_click", "mouse_drag"):
+                    focus_changed = True
+                    btn = str(step.get("button", "left")).strip().lower()
+                    if btn in ("middle", "right"):
+                        need_l4, why = self._check_active_window_for_input(f"batch {stype} ({btn} click/paste)")
+                        if need_l4:
+                            required_level, sensitive_reason = 4, why
+                            break
                 elif stype == "focus_window":
                     ident = str(step.get("window_identifier", "")).strip()
                     focus_changed = True
                     if _TERMINAL_TITLE_RE.search(ident):
                         focus_target_terminal = True
                 elif stype in ("type_text", "press_key", "hotkey"):
+                    if stype == "type_text" and _has_non_ascii_text(str(step.get("text", ""))):
+                        required_level, sensitive_reason = 4, "batch type_text: Unicode typing uses X11 clipboard paste"
+                        break
+                    if stype == "hotkey":
+                        keys = step.get("keys") or []
+                        bad_hk, hk_why = is_dangerous_hotkey([str(k) for k in keys] if isinstance(keys, (list, tuple)) else [str(keys)])
+                        if bad_hk:
+                            required_level, sensitive_reason = 4, f"batch hotkey: {hk_why}"
+                            break
+                        focus_changed = True
+                    elif stype == "press_key":
+                        raw_key = str(step.get("key", ""))
+                        parts = [p.strip() for p in raw_key.split("+") if p.strip()]
+                        if (len(parts) > 1 or (parts and _KEY_ALIASES.get(parts[0].lower(), parts[0].lower()) == "super")):
+                            bad_hk, hk_why = is_dangerous_hotkey(parts)
+                            if bad_hk:
+                                required_level, sensitive_reason = 4, f"batch press_key: {hk_why}"
+                                break
                     if focus_target_terminal:
                         required_level, sensitive_reason = 4, f"batch {stype} after focusing terminal"
                         break
-                    if focus_changed:
+                    if focus_changed and stype != "hotkey":
                         required_level, sensitive_reason = 4, f"batch {stype} after window change (target unverified)"
                         break
                     need_l4, why = self._check_active_window_for_input(f"batch {stype}")

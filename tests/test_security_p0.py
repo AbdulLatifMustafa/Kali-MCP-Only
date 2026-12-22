@@ -684,7 +684,10 @@ def test_open_application_and_batch_open_app_allowlist_no_args_no_paths(tmp_path
 
 def test_tool_capability_matrix_covers_all_58_live_tools(tmp_config, session_mgr) -> None:
     from kali_computer_use.permissions import TOOL_LEVELS
-    from kali_computer_use.security.tool_matrix import NFTABLES_REQUIRED_TOOLS, TOOL_CAPABILITY_TABLE
+    from kali_computer_use.security.tool_matrix import (
+        NFTABLES_REQUIRED_TOOLS,
+        TOOL_CAPABILITY_TABLE,
+    )
 
     srv, _ = build_server(tmp_config, session_manager=session_mgr)
     live_names = {t.name for t in asyncio.run(srv.list_tools())}
@@ -697,3 +700,49 @@ def test_tool_capability_matrix_covers_all_58_live_tools(tmp_config, session_mgr
         if cap.executes or cap.sends_traffic:
             assert cap.requires_nftables is True, f"{name} can execute/send traffic but requires_nftables is False"
             assert name in NFTABLES_REQUIRED_TOOLS
+
+
+def test_default_permission_level_is_1_and_indirect_exec_hotkeys_require_level4(tmp_path: Path) -> None:
+    from kali_computer_use.config import AppConfig
+    from kali_computer_use.state import ControlStateData
+
+    # Because indirect GUI execution (left-click menus, focus TOCTOU) cannot be closed at L2, default MUST be 1
+    assert AppConfig().default_permission_level == 1
+    assert ControlStateData().permission_level == 1
+    example_cfg = json.loads((Path(__file__).resolve().parent.parent / "config" / "config.example.json").read_text(encoding="utf-8"))
+    assert example_cfg["default_permission_level"] == 1
+
+    # Even when Firefox is focused, launcher/run-dialog/terminal/paste hotkeys MUST require Level 4
+    store = ControlStateStore(tmp_path / "state.json", default_permission_level=2)
+    pm = PermissionManager(
+        store,
+        active_window_fn=lambda: {"window_id": "5100", "title": "Mozilla Firefox", "process": "firefox-esr"},
+    )
+    dangerous_inputs = [
+        ("kali_hotkey", {"keys": ["ctrl", "alt", "t"]}),
+        ("kali_hotkey", {"keys": ["alt", "f2"]}),
+        ("kali_hotkey", {"keys": ["alt", "f3"]}),
+        ("kali_hotkey", {"keys": ["super"]}),
+        ("kali_hotkey", {"keys": ["super", "r"]}),
+        ("kali_hotkey", {"keys": ["ctrl", "v"]}),
+        ("kali_hotkey", {"keys": ["ctrl", "shift", "v"]}),
+        ("kali_hotkey", {"keys": ["shift", "insert"]}),
+        ("kali_hotkey", {"keys": ["ctrl", "alt", "f2"]}),
+        ("kali_press_key", {"key": "ctrl+alt+t"}),
+        ("kali_press_key", {"key": "alt+f2"}),
+        ("kali_press_key", {"key": "super"}),
+        ("kali_press_key", {"key": "ctrl+v"}),
+        ("kali_run_batch", {"steps": [{"type": "hotkey", "keys": ["ctrl", "alt", "t"]}]}),
+        ("kali_run_batch", {"steps": [{"type": "mouse_click", "x": 10, "y": 10}, {"type": "type_text", "text": "id"}]}),
+        ("kali_run_batch", {"steps": [{"type": "hotkey", "keys": ["ctrl", "l"]}, {"type": "type_text", "text": "javascript:alert(1)"}]}),
+    ]
+    for tool, params in dangerous_inputs:
+        dec = pm.evaluate(tool, params)
+        assert dec.allowed is False and dec.required_level == 4, f"Expected L4 for {tool} {params}, got {dec}"
+
+    # Non-ASCII Unicode typing uses clipboard paste internally -> MUST require Level 4 even on Firefox
+    dec_uni = pm.evaluate("kali_type_text", {"text": "caf\u00e9", "press_enter": False})
+    assert dec_uni.allowed is False and dec_uni.required_level == 4
+
+    # Benign shortcut (ctrl+l) alone on Firefox stays Level 2
+    assert pm.evaluate("kali_hotkey", {"keys": ["ctrl", "l"]}).allowed is True

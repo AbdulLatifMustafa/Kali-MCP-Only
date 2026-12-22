@@ -119,15 +119,22 @@ def test_mcp_tool_flows_and_visual_change(tmp_config, session_mgr, fake_vbox, fa
     out_ascii = json.loads(_content(asyncio.run(server.call_tool("kali_type_text", {"text": "ls -la", "press_enter": True, "approval_id": out_ascii_blk["error"]["approval_id"]})))[0].text)
     assert out_ascii["ok"] is True and out_ascii["data"]["method"] in ("guestcontrol_unicode", "vbox_scancodes")
 
-    # Non-terminal window allows normal desktop typing at Level 2
+    # Non-terminal window allows ASCII typing and benign shortcut (ctrl+l) at Level 2;
+    # Unicode clipboard paste and terminal-launcher hotkey (ctrl+alt+t) require Level 4.
     orig_aw = session_mgr.permissions.active_window_fn
     session_mgr.permissions.active_window_fn = lambda: {"window_id": "5100", "title": "Mozilla Firefox", "process": "firefox-esr"}
     try:
-        out_uni = json.loads(_content(asyncio.run(server.call_tool("kali_type_text", {"text": "caf\u00e9 \u2014 \u00fcber", "press_enter": False})))[0].text)
+        out_uni_blk = json.loads(_content(asyncio.run(server.call_tool("kali_type_text", {"text": "caf\u00e9 \u2014 \u00fcber", "press_enter": False})))[0].text)
+        assert out_uni_blk["ok"] is False and out_uni_blk["error"]["required_level"] == 4
+        session_mgr.state.decide_approval(out_uni_blk["error"]["approval_id"], approve=True)
+        out_uni = json.loads(_content(asyncio.run(server.call_tool("kali_type_text", {"text": "caf\u00e9 \u2014 \u00fcber", "press_enter": False, "approval_id": out_uni_blk["error"]["approval_id"]})))[0].text)
         assert out_uni["ok"] is True and out_uni["data"]["method"] == "guestcontrol_unicode"
         assert ("caf\u00e9 \u2014 \u00fcber", False) in fake_guest.unicode_texts
 
-        out_hk = json.loads(_content(asyncio.run(server.call_tool("kali_hotkey", {"keys": ["ctrl", "alt", "t"]})))[0].text)
+        out_hk_blk = json.loads(_content(asyncio.run(server.call_tool("kali_hotkey", {"keys": ["ctrl", "alt", "t"]})))[0].text)
+        assert out_hk_blk["ok"] is False and out_hk_blk["error"]["required_level"] == 4
+
+        out_hk = json.loads(_content(asyncio.run(server.call_tool("kali_hotkey", {"keys": ["ctrl", "l"]})))[0].text)
         assert out_hk["ok"] is True
     finally:
         session_mgr.permissions.active_window_fn = orig_aw

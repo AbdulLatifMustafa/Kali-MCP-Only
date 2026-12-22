@@ -80,7 +80,7 @@ class ControlStateData(BaseModel):
     paused: bool = False
     pause_reason: str = ""
     paused_at: str | None = None
-    permission_level: int = Field(default=2, ge=1, le=4)
+    permission_level: int = Field(default=1, ge=1, le=4)
     active_task: str | None = None
     last_action_at: str | None = None
     last_action_tool: str | None = None
@@ -104,7 +104,7 @@ class AutomationPausedError(RuntimeError):
 class ControlStateStore:
     """Thread-safe and inter-process-safe JSON state store with atomic replacement."""
 
-    def __init__(self, state_file: Path, default_permission_level: int = 2) -> None:
+    def __init__(self, state_file: Path, default_permission_level: int = 1) -> None:
         self.state_file = Path(state_file)
         self.lock_file = self.state_file.with_suffix(".lock")
         self.default_permission_level = default_permission_level

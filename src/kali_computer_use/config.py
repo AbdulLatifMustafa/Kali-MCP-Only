@@ -68,7 +68,7 @@ class AppConfig(BaseModel):
     vm_uuid: str = ""
     vboxmanage_path: str = r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
 
-    default_permission_level: int = Field(default=3, ge=1, le=4)
+    default_permission_level: int = Field(default=1, ge=1, le=4)
 
     screenshot_format: Literal["png", "jpeg"] = "png"
     screenshot_quality: int = Field(default=85, ge=20, le=100)
