@@ -677,9 +677,16 @@ def test_open_application_and_batch_open_app_allowlist_no_args_no_paths(tmp_path
     assert "id" in store.read().pending_approvals[d_bash.approval_id].summary
 
     # Fixed allowlisted non-terminal GUI apps with NO args and NO paths stay Level 2
-    for safe_app in ("firefox-esr", "mousepad", "galculator"):
+    for safe_app in ("mousepad", "evince", "ristretto", "galculator"):
         dec_ok = pm.evaluate("kali_open_application", {"application": safe_app, "args": []})
         assert dec_ok.allowed is True and dec_ok.required_level == 2, f"Expected L2 allow for {safe_app}, got {dec_ok}"
+
+    # Apps with built-in command/macro execution, file managers, and browsers MUST require Level 4
+    for risky_app in ("geany", "thunar", "libreoffice", "firefox", "firefox-esr", "chromium"):
+        dec_risky = pm.evaluate("kali_open_application", {"application": risky_app, "args": []})
+        assert dec_risky.allowed is False and dec_risky.required_level == 4, (
+            f"Expected L4 for {risky_app}, got {dec_risky}"
+        )
 
 
 def test_tool_capability_matrix_covers_all_58_live_tools(tmp_config, session_mgr) -> None:
@@ -775,7 +782,7 @@ def test_all_exec_and_traffic_tools_require_nftables_check(tmp_config, session_m
     srv, _ = build_server(tmp_config, session_manager=session_mgr)
 
     sample_args: dict[str, dict] = {
-        "kali_open_application": {"application": "firefox-esr"},
+        "kali_open_application": {"application": "galculator"},
         "kali_type_text": {"text": "hello", "press_enter": False},
         "kali_press_key": {"key": "enter"},
         "kali_hotkey": {"keys": ["ctrl", "l"]},

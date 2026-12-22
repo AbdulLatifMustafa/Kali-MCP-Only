@@ -150,16 +150,12 @@ _IPTABLES_UNSAFE_FLAGS = frozenset({
     "-Z", "--zero", "-E", "--rename-chain",
 })
 
-# Fixed allowlist of non-terminal GUI applications allowed at Level 2 with NO args and NO paths.
-# Everything else (shells, interpreters, terminals, paths, or any args) requires Level 4 approval.
+# Minimal allowlist of GUI apps without built-in shell/macro execution or file-launching menus.
+# Removed after audit:
+#   geany (built-in terminal & Build/Execute), thunar (file manager launches scripts/desktop files),
+#   libreoffice (macros/Python execution), firefox/firefox-esr/chromium (browsers: DevTools/file:///downloads).
 ALLOWED_GUI_APPS = frozenset({
-    "firefox",
-    "firefox-esr",
-    "chromium",
     "mousepad",
-    "geany",
-    "libreoffice",
-    "thunar",
     "evince",
     "ristretto",
     "galculator",
