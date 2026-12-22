@@ -34,3 +34,19 @@ def test_no_circular_import_between_scanner_and_intelligence() -> None:
     )
     loaded = subprocess.check_output([sys.executable, "-c", check_code], text=True).strip()
     assert loaded == "False", "intelligence.team_engine must not runtime-import scanner.pipeline"
+
+
+def test_render_nftables_rules_is_idempotent(tmp_path: Path) -> None:
+    sp = tmp_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32", "10.10.0.0/16", "::1/128", "fd00::/64"],
+        "blocked_cidrs": ["169.254.169.254/32"],
+        "max_requests_per_sec": 10,
+    }), encoding="utf-8")
+    sg = ScopeGuard(sp)
+    lines = [ln.strip() for ln in sg.render_nftables_rules().splitlines() if ln.strip()]
+    assert lines[0] == "table inet kcu_scope {}", f"Must ensure table exists before flush, got: {lines[:3]}"
+    assert lines[1] == "flush table inet kcu_scope"
+    assert lines[2] == "table inet kcu_scope {"
+    assert any("ip6 daddr fd00::/64" in ln for ln in lines)

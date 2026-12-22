@@ -472,6 +472,7 @@ class ScopeGuard:
         v6_blocked = [str(n) for n in self._blocked_networks() if n.version == 6]
         rate = max(1, min(int(self.data.get("max_requests_per_sec", 10)), 1000))
         lines = [
+            "table inet kcu_scope {}",
             "flush table inet kcu_scope",
             "table inet kcu_scope {",
             "  chain output {",
