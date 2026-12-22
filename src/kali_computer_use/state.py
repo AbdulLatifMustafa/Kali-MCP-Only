@@ -288,7 +288,7 @@ class ControlStateStore:
             tool_name=tool_name,
             permission_level=permission_level,
             reason=reason,
-            summary=summary[:500],
+            summary=summary[:2000],
             created_at=utc_now_iso(),
             expires_at=time.time() + ttl_sec,
             params_sha256=bound_hash,

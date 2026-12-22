@@ -404,3 +404,40 @@ def test_kali_copy_from_restricted_to_downloads_dir(tmp_config, session_mgr, fak
     )))[0].text)
     assert res_ok["ok"] is True
     assert len(copied) == 1
+
+
+def test_approval_summary_shows_tool_name_all_params_sizes_and_hashes(tmp_path: Path) -> None:
+    import hashlib
+
+    store = ControlStateStore(tmp_path / "state.json", default_permission_level=2)
+    pm = PermissionManager(store)
+
+    # Level 3 non-command tool (kali_copy_to) MUST show tool name, host_path, guest_path, recursive, and params_sha256
+    d_cp = pm.evaluate(
+        "kali_copy_to",
+        {"host_path": "C:/safe/payload.bin", "guest_path": "/tmp/payload.bin", "recursive": False},
+    )
+    assert d_cp.allowed is False and d_cp.approval_id is not None
+    app_cp = store.read().pending_approvals[d_cp.approval_id]
+    assert "kali_copy_to" in app_cp.summary
+    assert "C:/safe/payload.bin" in app_cp.summary
+    assert "/tmp/payload.bin" in app_cp.summary
+    assert "recursive" in app_cp.summary
+    assert app_cp.params_sha256 in app_cp.summary
+
+    # Level 3/4 kali_write_file MUST show path, content_size, content_sha256, and params_sha256
+    body = "hello-secret-config\n"
+    expected_sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    d_wf = pm.evaluate(
+        "kali_write_file",
+        {"path": "/etc/app.conf", "content": body, "append": False, "create_parents": True},
+    )
+    assert d_wf.allowed is False and d_wf.approval_id is not None
+    app_wf = store.read().pending_approvals[d_wf.approval_id]
+    assert "kali_write_file" in app_wf.summary
+    assert "/etc/app.conf" in app_wf.summary
+    assert str(len(body)) in app_wf.summary
+    assert expected_sha in app_wf.summary
+    assert app_wf.params_sha256 in app_wf.summary
+    assert "append" in app_wf.summary
+    assert "create_parents" in app_wf.summary

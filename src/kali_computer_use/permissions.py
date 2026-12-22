@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import posixpath
 import re
 import shlex
@@ -274,6 +276,20 @@ def classify_command(command: str) -> tuple[int, str | None]:
     return 4, reason or "command not in read-only allowlist"
 
 
+def format_approval_summary(tool_name: str, params: dict[str, Any], params_sha256: str) -> str:
+    """Build a human-auditable summary showing tool name, all parameters, sizes, and SHA-256 hashes."""
+    display: dict[str, Any] = {}
+    for k, v in sorted((params or {}).items()):
+        if k == "content" and isinstance(v, str):
+            raw = v.encode("utf-8", errors="replace")
+            display["content_size"] = len(raw)
+            display["content_sha256"] = hashlib.sha256(raw).hexdigest()
+        else:
+            display[k] = v
+    body = json.dumps(display, sort_keys=True, ensure_ascii=False, default=str)
+    return f"{tool_name} | sha256={params_sha256} | params={body}"
+
+
 def classify_write_path(path: str) -> tuple[int, str | None]:
     """Return (required_level, sensitive_reason) for a guest filesystem write (traversal-safe)."""
     raw = path.replace("\\", "/").strip()
@@ -476,7 +492,7 @@ class PermissionManager:
                     approval_status="auto_approved",
                     reason=f"Command execution allowed under Level {current_level}",
                 )
-            summary = f"{tool_name}: {str(params.get('command', ''))[:200]}"
+            summary = format_approval_summary(tool_name, params, params_hash)
             req = self.state_store.create_approval_request(
                 tool_name=tool_name,
                 permission_level=3,
@@ -498,7 +514,7 @@ class PermissionManager:
             )
 
         # Level 4: ALWAYS requires explicit one-time human approval token
-        summary = f"{tool_name}: {str(params.get('command') or params.get('application') or params)[:200]}"
+        summary = format_approval_summary(tool_name, params, params_hash)
         detail = sensitive_reason or "sensitive/irreversible operation"
         req = self.state_store.create_approval_request(
             tool_name=tool_name,
