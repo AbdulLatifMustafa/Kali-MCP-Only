@@ -29,6 +29,15 @@
 
 ---
 
+## Trust Boundary: Host Shell & Approval Store
+
+`Kali-MCP-Only` exposes **no** MCP tools to raise `permission_level`, approve/deny requests, resume from pause, or reset Emergency Stop. In addition, `ControlStateStore` rejects MCP/AI actor identifiers on control mutations, and `kali_copy_from` refuses to overwrite host control files (`state.json`, `scope.json`, `config.json`, `audit.jsonl`, `data/keys/`).
+
+> [!WARNING]
+> **Host-shell limitation:** Approvals and permission level live in a local JSON file (`data/state.json`) controlled by the local CLI (`approve.cmd`, `monitor.cmd`, `python -m kali_computer_use level|approve|reset`). If the AI client also has access to a **host shell** running as the **same OS user** as the MCP server, it can invoke those CLI commands or modify `data/state.json` directly and thereby escalate its own level or approve its own requests. Do not grant the same AI client unrestricted host-shell access as the MCP server user; to enforce hard separation, run the MCP server / state file under a separate OS account or restrict file ACLs on `data/state.json` and `config/scope.json`.
+
+---
+
 ## Secret & Data Hygiene
 
 - **Never commit:** `config/config.json`, `config/scope.json`, `data/`, `*.pem`, `*.key`, `.env`, SQLite databases, audit logs, or password files.

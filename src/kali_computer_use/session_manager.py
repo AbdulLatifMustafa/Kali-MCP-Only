@@ -149,6 +149,43 @@ class SessionManager:
         """Enforce E-Stop, Pause, Permissions, and Audit Logging around every tool call."""
         t0 = time.perf_counter()
 
+        # Prevent guest-to-host file transfers from overwriting control state, config, scope, audit, or keys
+        if tool_name == "kali_copy_from":
+            raw_host = str(params.get("host_path") or "").strip()
+            if raw_host:
+                dst = Path(raw_host).expanduser().resolve()
+                protected_files = {
+                    self.config.state_file.resolve(),
+                    self.config.state_file.with_suffix(".lock").resolve(),
+                    self.config.audit_log_file.resolve(),
+                    self.scope.scope_path.resolve(),
+                }
+                if self.config.config_path:
+                    protected_files.add(Path(self.config.config_path).resolve())
+                protected_dirs = {
+                    (self.config.data_path / "keys").resolve(),
+                }
+                is_protected = (
+                    dst in protected_files
+                    or any(dst == d or d in dst.parents for d in protected_dirs)
+                    or dst.name in ("state.json", "scope.json", "config.json", "audit.jsonl")
+                )
+                if is_protected:
+                    dur = (time.perf_counter() - t0) * 1000.0
+                    msg = f"Blocked kali_copy_from to protected host control path: {dst}"
+                    self.audit.log(
+                        tool_name=tool_name,
+                        target_vm=self._target_vm,
+                        permission_level=4,
+                        approval_status="blocked_by_policy",
+                        parameters=params,
+                        result="blocked",
+                        duration_ms=dur,
+                        error=msg,
+                    )
+                    _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                    raise ValueError(msg)
+
         # Scope pre-filter runs BEFORE permission evaluation so out-of-scope commands
         # are rejected immediately without minting human approval requests.
         if self.scope.enabled and tool_name in ("kali_execute_command", "kali_run_batch"):

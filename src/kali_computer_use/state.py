@@ -27,6 +27,19 @@ else:
     import fcntl
 
 
+_FORBIDDEN_CONTROL_ACTORS = frozenset({
+    "mcp", "ai", "agent", "llm", "mcp_client", "assistant", "model",
+})
+
+
+def _assert_human_actor(actor: str, action: str) -> None:
+    if (actor or "").strip().lower() in _FORBIDDEN_CONTROL_ACTORS:
+        raise PermissionError(
+            f"Actor '{actor}' is not permitted to perform control action '{action}'; "
+            "human operator approval via local CLI/monitor is required."
+        )
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -219,6 +232,8 @@ class ControlStateStore:
 
     def reset_emergency_stop(self, reset_by: str = "dashboard") -> ControlStateData:
         """Manual reset only. Does NOT auto-resume if desired — clears estop and unpauses."""
+        _assert_human_actor(reset_by, "reset_emergency_stop")
+
         def _mutate(d: ControlStateData) -> None:
             d.emergency_stop = False
             d.emergency_stop_reason = ""
@@ -228,11 +243,13 @@ class ControlStateStore:
             d.pause_reason = ""
             d.paused_at = None
             d.last_error = None
-            _ = reset_by
 
         return self.update(_mutate)
 
-    def set_paused(self, paused: bool, reason: str = "") -> ControlStateData:
+    def set_paused(self, paused: bool, reason: str = "", changed_by: str = "dashboard") -> ControlStateData:
+        if not paused:
+            _assert_human_actor(changed_by, "resume")
+
         def _mutate(d: ControlStateData) -> None:
             if not paused and d.emergency_stop:
                 raise EmergencyStopActiveError(
@@ -244,7 +261,8 @@ class ControlStateStore:
 
         return self.update(_mutate)
 
-    def set_permission_level(self, level: int) -> ControlStateData:
+    def set_permission_level(self, level: int, changed_by: str = "dashboard") -> ControlStateData:
+        _assert_human_actor(changed_by, "set_permission_level")
         if level not in (1, 2, 3, 4):
             raise ValueError("Permission level must be between 1 and 4")
 
@@ -282,6 +300,7 @@ class ControlStateStore:
         return approval
 
     def decide_approval(self, approval_id: str, approve: bool, decided_by: str = "dashboard") -> PendingApproval:
+        _assert_human_actor(decided_by, "decide_approval")
         result: list[PendingApproval] = []
 
         def _mutate(d: ControlStateData) -> None:

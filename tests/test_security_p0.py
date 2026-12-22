@@ -299,3 +299,47 @@ def test_keyboard_and_mouse_paste_require_level4_on_terminal_or_unknown(tmp_path
         {"steps": [{"type": "focus_window", "window_identifier": "qterminal"}, {"type": "type_text", "text": "id"}]},
     )
     assert dec_batch_focus.allowed is False and dec_batch_focus.required_level == 4
+
+
+def test_ai_cannot_self_escalate_or_self_approve_via_mcp(tmp_config, session_mgr) -> None:
+    import pytest
+
+    # 1. No MCP tool may exist to raise permission level, approve requests, or reset E-Stop
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    tool_names = {t.name for t in asyncio.run(srv.list_tools())}
+    forbidden_substrings = ("set_level", "approve", "deny", "reset_estop", "resume_automation", "set_permission")
+    for name in tool_names:
+        assert not any(tok in name.lower() for tok in forbidden_substrings), f"Unexpected control tool exposed: {name}"
+
+    # 2. ControlStateStore rejects MCP/AI actor trying to raise level or approve requests
+    req = session_mgr.state.create_approval_request("kali_execute_command", 4, "test", "rm /tmp/a", params={"command": "rm /tmp/a"})
+    for actor in ("mcp", "ai", "agent", "llm", "mcp_client"):
+        with pytest.raises(PermissionError):
+            session_mgr.state.decide_approval(req.approval_id, approve=True, decided_by=actor)
+        with pytest.raises(PermissionError):
+            session_mgr.state.set_permission_level(4, changed_by=actor)
+        with pytest.raises(PermissionError):
+            session_mgr.state.reset_emergency_stop(reset_by=actor)
+
+    # CLI/human actors still work
+    st = session_mgr.state.set_permission_level(3, changed_by="cli")
+    assert st.permission_level == 3
+    st_p = session_mgr.state.set_paused(True, reason="pause", changed_by="cli")
+    assert st_p.paused is True
+    st_r = session_mgr.state.set_paused(False, changed_by="cli")
+    assert st_r.paused is False
+
+    # 3. kali_copy_from MUST NOT overwrite host state.json / scope.json / config.json / keys
+    protected_targets = [
+        tmp_config.state_file,
+        tmp_config.audit_log_file,
+        tmp_config.data_path / "keys" / "ed25519_private.pem",
+        Path(session_mgr.scope.scope_path),
+    ]
+    for target in protected_targets:
+        res = json.loads(_content(asyncio.run(srv.call_tool(
+            "kali_copy_from",
+            {"guest_path": "/tmp/evil.json", "host_path": str(target)},
+        )))[0].text)
+        assert res["ok"] is False, f"Expected kali_copy_from to block overwriting {target}"
+        assert "protected" in res["error"]["message"].lower()
