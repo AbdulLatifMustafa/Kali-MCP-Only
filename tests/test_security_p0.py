@@ -351,3 +351,56 @@ def test_ai_cannot_self_escalate_or_self_approve_via_mcp(tmp_config, session_mgr
         )))[0].text)
         assert res["ok"] is False, f"Expected kali_copy_from to block overwriting {target}"
         assert "protected" in res["error"]["message"].lower()
+
+
+def test_kali_copy_from_restricted_to_downloads_dir(tmp_config, session_mgr, fake_guest, tmp_path: Path) -> None:
+    import os
+
+    session_mgr.state.set_permission_level(3)
+    copied: list[str] = []
+    fake_guest.copy_from = lambda g, h, **kw: (copied.append(h) or {"direction": "guest_to_host", "guest_path": g, "host_path": h, "size_bytes": 4, "sha256": "abc"})
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    dl_dir = tmp_config.data_path / "downloads"
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside"
+    outside.mkdir(parents=True, exist_ok=True)
+
+    # Arbitrary host paths (code, Startup, parent traversal) MUST be rejected
+    blocked_paths = [
+        Path(__file__).resolve().parent.parent / "src" / "kali_computer_use" / "permissions.py",
+        outside / "evil.exe",
+        dl_dir / ".." / "escape.bin",
+    ]
+    for target in blocked_paths:
+        res = json.loads(_content(asyncio.run(srv.call_tool(
+            "kali_copy_from",
+            {"guest_path": "/tmp/a.bin", "host_path": str(target)},
+        )))[0].text)
+        assert res["ok"] is False, f"Expected kali_copy_from to reject {target}"
+        assert "downloads" in res["error"]["message"].lower()
+    assert not copied
+
+    # Symlink inside downloads pointing outside MUST be rejected (if platform allows symlink creation)
+    sym_link = dl_dir / "sym_escape"
+    sym_created = False
+    try:
+        os.symlink(outside, sym_link, target_is_directory=True)
+        sym_created = True
+    except OSError:
+        pass
+    if sym_created:
+        res_sym = json.loads(_content(asyncio.run(srv.call_tool(
+            "kali_copy_from",
+            {"guest_path": "/tmp/a.bin", "host_path": str(sym_link / "pwned.exe")},
+        )))[0].text)
+        assert res_sym["ok"] is False
+        assert "downloads" in res_sym["error"]["message"].lower()
+        assert not copied
+
+    # Valid path strictly inside downloads_dir succeeds
+    res_ok = json.loads(_content(asyncio.run(srv.call_tool(
+        "kali_copy_from",
+        {"guest_path": "/tmp/a.bin", "host_path": str(dl_dir / "ok.bin")},
+    )))[0].text)
+    assert res_ok["ok"] is True
+    assert len(copied) == 1

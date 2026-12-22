@@ -279,6 +279,7 @@ class GuestBridge:
         *,
         timeout_sec: float | None = None,
         recursive: bool = False,
+        allowed_dir: str | Path | None = None,
     ) -> dict[str, Any]:
         """Copy a binary or text file/directory from Kali guest to Windows host via GuestControl."""
         g_path = guest_path.strip()
@@ -287,8 +288,14 @@ class GuestBridge:
             raise ValueError("Invalid guest_path")
         if not h_raw or "\x00" in h_raw:
             raise ValueError("Invalid host_path")
+        dst = Path(h_raw).expanduser().resolve(strict=False)
+        if allowed_dir is not None:
+            base = Path(allowed_dir).expanduser().resolve(strict=False)
+            if base not in dst.parents:
+                raise ValueError(
+                    f"Destination '{dst}' is outside dedicated downloads directory '{base}'"
+                )
         target, auth = self._auth_args()
-        dst = Path(h_raw).expanduser().resolve()
         if recursive:
             dst.mkdir(parents=True, exist_ok=True)
         else:

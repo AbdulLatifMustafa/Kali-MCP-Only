@@ -150,42 +150,62 @@ class SessionManager:
         """Enforce E-Stop, Pause, Permissions, and Audit Logging around every tool call."""
         t0 = time.perf_counter()
 
-        # Prevent guest-to-host file transfers from overwriting control state, config, scope, audit, or keys
+        # Restrict guest-to-host file transfers strictly to the dedicated downloads directory
+        # (resolving symlinks and ..) and also refuse protected host control files.
         if tool_name == "kali_copy_from":
             raw_host = str(params.get("host_path") or "").strip()
-            if raw_host:
-                dst = Path(raw_host).expanduser().resolve()
-                protected_files = {
-                    self.config.state_file.resolve(),
-                    self.config.state_file.with_suffix(".lock").resolve(),
-                    self.config.audit_log_file.resolve(),
-                    self.scope.scope_path.resolve(),
-                }
-                if self.config.config_path:
-                    protected_files.add(Path(self.config.config_path).resolve())
-                protected_dirs = {
-                    (self.config.data_path / "keys").resolve(),
-                }
-                is_protected = (
-                    dst in protected_files
-                    or any(dst == d or d in dst.parents for d in protected_dirs)
-                    or dst.name in ("state.json", "scope.json", "config.json", "audit.jsonl")
+            downloads_dir = (self.config.data_path / "downloads").resolve(strict=False)
+            if not raw_host:
+                dur = (time.perf_counter() - t0) * 1000.0
+                msg = f"Blocked kali_copy_from: empty host_path (must be inside downloads dir {downloads_dir})"
+                self.audit.log(
+                    tool_name=tool_name,
+                    target_vm=self._target_vm,
+                    permission_level=4,
+                    approval_status="blocked_by_policy",
+                    parameters=params,
+                    result="blocked",
+                    duration_ms=dur,
+                    error=msg,
                 )
+                _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                raise ValueError(msg)
+            dst = Path(raw_host).expanduser().resolve(strict=False)
+            protected_files = {
+                self.config.state_file.resolve(strict=False),
+                self.config.state_file.with_suffix(".lock").resolve(strict=False),
+                self.config.audit_log_file.resolve(strict=False),
+                self.scope.scope_path.resolve(strict=False),
+            }
+            if self.config.config_path:
+                protected_files.add(Path(self.config.config_path).resolve(strict=False))
+            protected_dirs = {
+                (self.config.data_path / "keys").resolve(strict=False),
+            }
+            is_protected = (
+                dst in protected_files
+                or any(dst == d or d in dst.parents for d in protected_dirs)
+                or dst.name in ("state.json", "scope.json", "config.json", "audit.jsonl")
+            )
+            outside_downloads = downloads_dir not in dst.parents
+            if is_protected or outside_downloads:
+                dur = (time.perf_counter() - t0) * 1000.0
                 if is_protected:
-                    dur = (time.perf_counter() - t0) * 1000.0
                     msg = f"Blocked kali_copy_from to protected host control path: {dst}"
-                    self.audit.log(
-                        tool_name=tool_name,
-                        target_vm=self._target_vm,
-                        permission_level=4,
-                        approval_status="blocked_by_policy",
-                        parameters=params,
-                        result="blocked",
-                        duration_ms=dur,
-                        error=msg,
-                    )
-                    _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
-                    raise ValueError(msg)
+                else:
+                    msg = f"Blocked kali_copy_from: destination '{dst}' is outside dedicated downloads directory '{downloads_dir}'"
+                self.audit.log(
+                    tool_name=tool_name,
+                    target_vm=self._target_vm,
+                    permission_level=4,
+                    approval_status="blocked_by_policy",
+                    parameters=params,
+                    result="blocked",
+                    duration_ms=dur,
+                    error=msg,
+                )
+                _emit_stderr_event(tool_name, 4, "blocked", dur, error=msg)
+                raise ValueError(msg)
 
         # Scope pre-filter runs BEFORE permission evaluation so out-of-scope commands
         # are rejected immediately without minting human approval requests.
