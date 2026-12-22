@@ -215,6 +215,14 @@ def test_command_allowlist_requires_level4_for_bypasses() -> None:
         "curl -s http://127.0.0.1:8080/shutdown",
         "iptables -t nat -F",
         "nft delete table inet kcu_scope",
+        "ip a f dev eth0",
+        "ip addr flush dev eth0",
+        "ip link s eth0 down",
+        "ip r d default",
+        "hostname evil",
+        "date -s '2020-01-01 00:00:00'",
+        "ss -K",
+        "ss -K dport = :22",
         "",
     ]
     for cmd in must_be_level4:

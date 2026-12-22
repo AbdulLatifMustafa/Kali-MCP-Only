@@ -105,9 +105,9 @@ _SENSITIVE_WRITE_PREFIXES = (
 _SAFE_BIN_DIRS = frozenset({"", "/bin", "/usr/bin", "/sbin", "/usr/sbin"})
 
 _READ_ONLY_SIMPLE_CMDS = frozenset({
-    "whoami", "id", "uname", "hostname", "pwd", "date", "uptime", "arch", "nproc",
+    "whoami", "id", "uname", "pwd", "uptime", "arch", "nproc",
     "ls", "stat", "file", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep",
-    "echo", "df", "du", "free", "ps", "ss", "which", "readlink", "realpath",
+    "echo", "df", "du", "free", "ps", "which", "readlink", "realpath",
     "basename", "dirname", "true", "false",
 })
 
@@ -123,7 +123,6 @@ _IPTABLES_UNSAFE_FLAGS = frozenset({
     "-I", "--insert", "-R", "--replace", "-N", "--new-chain", "-P", "--policy",
     "-Z", "--zero", "-E", "--rename-chain",
 })
-_IP_MUTATING_VERBS = frozenset({"add", "del", "delete", "set", "replace", "change", "flush", "append"})
 
 # Dangerous application launch patterns (exact command name)
 _SENSITIVE_APP_RE = re.compile(
@@ -248,13 +247,6 @@ def _is_read_only_allowlisted(tokens: list[str]) -> tuple[bool, str | None]:
         ):
             return True, None
         return False, "firewall/network configuration (firewall-cmd)"
-
-    if exe_low == "ip":
-        if args and args[0].lower() in ("addr", "address", "a", "route", "r", "link", "neigh", "rule"):
-            if any(a.lower() in _IP_MUTATING_VERBS for a in args[1:]):
-                return False, "network configuration (ip)"
-            return True, None
-        return False, "ip subcommand not in read-only allowlist"
 
     return False, f"command '{exe}' is not in the read-only allowlist"
 
