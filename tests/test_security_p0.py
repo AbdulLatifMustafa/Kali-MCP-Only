@@ -103,3 +103,90 @@ def test_unbound_legacy_approval_fails_closed(tmp_path: Path) -> None:
     app = store.create_approval_request("kali_execute_command", 4, "legacy", "rm /tmp/a")
     store.decide_approval(app.approval_id, approve=True)
     assert store.consume_approval(app.approval_id, "kali_execute_command", params={"command": "rm /tmp/a"}) is False
+
+
+def test_scope_guard_blocks_hostnames_ssh_dig_ipv6_and_unparsed(tmp_path: Path) -> None:
+    from kali_computer_use.security.scope_guard import ScopeGuard
+
+    sp = tmp_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32", "::1/128"],
+        "allowed_domains": ["lab.local"],
+        "allowed_ports": [22, 80, 8080],
+    }), encoding="utf-8")
+    sg = ScopeGuard(sp)
+
+    # Bare hostnames, ssh, dig, IPv6 out-of-scope must ALL be blocked
+    blocked_cmds = [
+        "nmap scanme.nmap.org",
+        "ssh user@evil.example.com",
+        "ssh scanme.nmap.org",
+        "dig example.com",
+        "dig @8.8.8.8 lab.local",
+        "nmap 2001:db8::1",
+        "curl http://[2001:db8::1]:8080/",
+        "ssh user@2001:db8::1",
+        # Network tools with unparsed / dynamic targets must fail closed
+        "nmap $TARGET",
+        "curl $(cat /tmp/url)",
+        "ssh",
+        "dig",
+        "nmap -sV",
+    ]
+    for cmd in blocked_cmds:
+        res = sg.check_command(cmd)
+        assert res.allowed is False, f"Expected BLOCKED for: {cmd!r}, got {res}"
+
+    # Allowed IPv6 loopback and allowed domain pass
+    assert sg.check_command("curl http://[::1]:8080/").allowed is True
+    assert sg.check_command("nmap lab.local").allowed is True
+    assert sg.check_command("ssh user@lab.local").allowed is True
+    assert sg.check_command("dig lab.local").allowed is True
+
+
+def test_scope_enforces_nftables_in_guest_before_command(tmp_config, session_mgr, fake_guest) -> None:
+    from kali_computer_use.guest_bridge import GuestExecResult
+    from kali_computer_use.security.scope_guard import ScopeGuard
+
+    session_mgr.state.set_permission_level(3)
+    sp = tmp_config.data_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32"],
+        "allowed_domains": ["localhost"],
+        "allowed_ports": [80, 8080],
+    }), encoding="utf-8")
+    session_mgr.scope = ScopeGuard(sp)
+
+    # 1. Fail closed when nftables cannot be applied inside guest
+    orig_run = fake_guest.run_shell
+
+    def fail_nft(cmd: str, **kw):
+        if "nft " in cmd or "kcu_scope" in cmd:
+            return GuestExecResult(1, "", "nft: command not found")
+        return orig_run(cmd, **kw)
+
+    fake_guest.run_shell = fail_nft
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+    r_fail = json.loads(_content(asyncio.run(srv.call_tool(
+        "kali_execute_command", {"command": "ls -la /tmp"}
+    )))[0].text)
+    assert r_fail["ok"] is False
+    assert "nft" in r_fail["error"]["message"].lower() or "scope" in r_fail["error"]["message"].lower()
+
+    # 2. When nftables succeeds, it runs BEFORE the actual command
+    calls: list[str] = []
+
+    def track_nft(cmd: str, **kw):
+        calls.append(cmd)
+        return orig_run(cmd, **kw)
+
+    fake_guest.run_shell = track_nft
+    r_ok = json.loads(_content(asyncio.run(srv.call_tool(
+        "kali_execute_command", {"command": "ls -la /tmp"}
+    )))[0].text)
+    assert r_ok["ok"] is True
+    assert len(calls) >= 2
+    assert "nft" in calls[0] and "kcu_scope" in calls[0]
+    assert "ls -la /tmp" in calls[-1]

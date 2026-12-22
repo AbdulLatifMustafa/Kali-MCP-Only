@@ -167,12 +167,20 @@ class SessionManager:
             _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=decision.reason)
             raise PermissionDeniedError(decision)
 
-        # Hard Scope Guard check for network commands (works even if AI ignores scope)
-        if self.scope.enabled and tool_name in ("kali_execute_command", "kali_run_batch"):
+        # Hard Scope Guard check + guest nftables enforcement before any command runs
+        # (regex pre-filter is defense-in-depth only; nftables in guest is the boundary)
+        if self.scope.enabled and tool_name in (
+            "kali_execute_command",
+            "kali_run_batch",
+            "kali_parsed_scan",
+            "kali_verify_finding",
+            "kali_retest_finding",
+            "kali_team_run",
+        ):
             cmds: list[str] = []
             if tool_name == "kali_execute_command":
                 cmds.append(str(params.get("command", "")))
-            else:
+            elif tool_name == "kali_run_batch":
                 for st in params.get("steps") or []:
                     if isinstance(st, dict) and str(st.get("type", "")).lower() == "command":
                         cmds.append(str(st.get("command", "")))
@@ -193,6 +201,23 @@ class SessionManager:
                     )
                     _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=msg)
                     raise ValueError(msg)
+
+            nft_ok, nft_msg = self.scope.ensure_guest_nftables(self.guest)
+            if not nft_ok:
+                dur = (time.perf_counter() - t0) * 1000.0
+                msg = f"Hard Scope Guard failed to enforce guest nftables: {nft_msg}"
+                self.audit.log(
+                    tool_name=tool_name,
+                    target_vm=self._target_vm,
+                    permission_level=decision.required_level,
+                    approval_status="blocked_by_scope",
+                    parameters=params,
+                    result="blocked",
+                    duration_ms=dur,
+                    error=msg,
+                )
+                _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=msg)
+                raise ValueError(msg)
 
         if is_input_action or requires_unpaused:
             try:

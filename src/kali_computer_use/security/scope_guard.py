@@ -1,4 +1,13 @@
-"""Hard Scope Guard: HMAC-signed scope.json enforcement + Kali nftables generator."""
+"""Hard Scope Guard: HMAC-signed scope.json enforcement + Kali nftables generator.
+
+IMPORTANT SECURITY BOUNDARY NOTE:
+Regex and command-line target extraction in `check_command()` is ONLY a best-effort
+defense-in-depth pre-filter — it is NOT the security boundary. Arbitrary shell
+syntax, aliases, scripts, env vars, DNS indirection, or obfuscation can bypass
+static text matching. The actual enforcement boundary is kernel-level egress
+filtering (`nftables` / `ip netns`) applied inside the Kali guest VM before
+commands execute, failing closed if rules cannot be verified/applied.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +18,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,14 +27,36 @@ from urllib.parse import unquote, urlparse
 
 _URL_RE = re.compile(r"https?://[^\s'\"`;|&<>()]+", re.IGNORECASE)
 _IP_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_IPV6_BRACKET_RE = re.compile(r"\[([0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?)\](?::(\d{1,5}))?")
+_IPV6_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9:])([0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:]*)(?![A-Za-z0-9:])")
 _HEX_IP_RE = re.compile(r"\b0x[0-9a-fA-F]{7,8}\b")
 _INT_IP_RE = re.compile(r"(?:^|\s|//)(\d{8,10})(?=\s|$|/|:)")
 _B64_CHUNK_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
 _OCTAL_IP_RE = re.compile(r"\b0[0-7]{1,3}(?:\.0?[0-7]{1,3}){3}\b")
+_NETWORK_TOOLS = frozenset({
+    "nmap", "curl", "wget", "nikto", "whatweb", "ffuf", "gobuster", "dirb",
+    "sqlmap", "hydra", "nc", "ncat", "netcat", "socat", "masscan", "nuclei",
+    "ssh", "scp", "sftp", "rsync", "telnet", "ftp",
+    "dig", "host", "nslookup", "whois", "ping", "ping6", "traceroute", "tracepath",
+    "openssl", "python", "python3",
+})
 _NETWORK_CMD_RE = re.compile(
-    r"(?:^|[;&|]\s*)(?:sudo\s+)?(?:nmap|curl|wget|nikto|whatweb|ffuf|gobuster|dirb|sqlmap|hydra|nc|ncat|masscan|nuclei|python3?)\b",
+    r"(?:^|[;&|`\n]|\$\()\s*(?:sudo\s+)?(?:/[A-Za-z0-9_./-]*/)?("
+    + "|".join(sorted(_NETWORK_TOOLS, key=len, reverse=True))
+    + r")(?=\s|$|[;&|`)\n])",
     re.IGNORECASE,
 )
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}\.?$"
+)
+# Flags whose next token is a non-target argument (e.g. port, output file, login user)
+_VALUE_FLAGS = frozenset({
+    "-p", "--port", "-l", "-i", "-o", "-O", "-oX", "-oN", "-oG", "-oA",
+    "-H", "-d", "-X", "-u", "-U", "-w", "-t", "-T", "-c", "-m", "-b", "-B",
+    "-F", "-L", "-R", "-D", "-e", "-A", "-S", "-k", "-r", "--header",
+    "--data", "--request", "--user", "--max-time", "--maxtime", "--connect-timeout",
+    "--output", "--proxy", "--wordlist", "--timeout",
+})
 
 
 def _parse_obfuscated_ipv4(host: str) -> ipaddress.IPv4Address | None:
@@ -158,12 +190,31 @@ class ScopeGuard:
             port = parsed.port
         else:
             host_part = raw.split("/")[0]
-            if ":" in host_part and not host_part.startswith("["):
-                host, port_s = host_part.rsplit(":", 1)
-                port = int(port_s) if port_s.isdigit() else None
+            if "@" in host_part:
+                host_part = host_part.rsplit("@", 1)[1]
+            if host_part.startswith("@"):
+                host_part = host_part[1:]
+            if host_part.startswith("["):
+                m_v6 = _IPV6_BRACKET_RE.fullmatch(host_part)
+                if m_v6:
+                    host = m_v6.group(1)
+                    port = int(m_v6.group(2)) if m_v6.group(2) else None
+                else:
+                    host, port = host_part.strip("[]"), None
             else:
-                host, port = host_part.strip("[]"), None
+                # Check bare IPv6 before attempting host:port split
+                bare_no_zone = host_part.split("%", 1)[0]
+                try:
+                    ipaddress.IPv6Address(bare_no_zone)
+                    host, port = bare_no_zone, None
+                except ValueError:
+                    if ":" in host_part:
+                        host, port_s = host_part.rsplit(":", 1)
+                        port = int(port_s) if port_s.isdigit() else None
+                    else:
+                        host, port = host_part, None
 
+        host = host.split("%", 1)[0]
         if not host:
             return ScopeCheckResult(False, f"Could not parse target host: {target}", [target], ["invalid_host"])
 
@@ -207,8 +258,69 @@ class ScopeGuard:
         return candidates
 
     @staticmethod
+    def _has_network_tool(command: str) -> bool:
+        return bool(_NETWORK_CMD_RE.search(command))
+
+    @staticmethod
+    def _extract_positional_host_candidates(command: str) -> list[str]:
+        """Extract bare hostnames, user@host, @nameserver, and IPv6 tokens from command args."""
+        found: list[str] = []
+        for segment in re.split(r"[;&|\n]+", command):
+            try:
+                tokens = shlex.split(segment)
+            except ValueError:
+                tokens = segment.split()
+            if not tokens:
+                continue
+            idx = 0
+            # Skip leading sudo / env assignments
+            while idx < len(tokens) and (tokens[idx] == "sudo" or ("=" in tokens[idx] and not tokens[idx].startswith("-"))):
+                idx += 1
+            if idx >= len(tokens):
+                continue
+            exe = tokens[idx].rsplit("/", 1)[-1].lower()
+            if exe not in _NETWORK_TOOLS:
+                continue
+            skip_next = False
+            for tok in tokens[idx + 1 :]:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if tok in _VALUE_FLAGS:
+                    skip_next = True
+                    continue
+                if tok.startswith("-"):
+                    continue
+                if "://" in tok or "$" in tok or "`" in tok:
+                    continue
+                cand = tok.strip("'\"(),;")
+                if not cand:
+                    continue
+                if cand.startswith("@") and len(cand) > 1:
+                    found.append(cand[1:])
+                    continue
+                if "@" in cand:
+                    cand = cand.rsplit("@", 1)[1].split(":", 1)[0] if not cand.rsplit("@", 1)[1].startswith("[") else cand.rsplit("@", 1)[1]
+                host_only = cand.split("/", 1)[0]
+                if host_only.startswith("["):
+                    m_v6 = _IPV6_BRACKET_RE.fullmatch(host_only)
+                    if m_v6:
+                        found.append(host_only)
+                    continue
+                try:
+                    ipaddress.ip_address(host_only.split("%", 1)[0])
+                    found.append(host_only.split("%", 1)[0])
+                    continue
+                except ValueError:
+                    pass
+                host_no_port = host_only.rsplit(":", 1)[0] if ":" in host_only and host_only.rsplit(":", 1)[1].isdigit() else host_only
+                if host_no_port.lower() == "localhost" or _HOSTNAME_RE.fullmatch(host_no_port):
+                    found.append(host_only if ":" in host_only and host_only.rsplit(":", 1)[1].isdigit() else host_no_port)
+        return found
+
+    @staticmethod
     def extract_targets_from_command(command: str) -> list[str]:
-        """Extract URLs and IPv4 literals (including hex/decimal/octal/base64/URL-encoded forms)."""
+        """Extract URLs, IPv4 (incl. obfuscated), IPv6, and bare hostnames (best-effort pre-filter)."""
         if not _NETWORK_CMD_RE.search(command):
             return []
         targets: list[str] = []
@@ -227,6 +339,22 @@ class ScopeGuard:
                 try:
                     ipaddress.ip_address(ip_s)
                     _add(ip_s)
+                except ValueError:
+                    pass
+            # Bracketed IPv6 (e.g. [::1]:8080 or [2001:db8::1])
+            for m_v6 in _IPV6_BRACKET_RE.finditer(stripped):
+                raw_v6 = m_v6.group(1).split("%", 1)[0]
+                try:
+                    ipaddress.IPv6Address(raw_v6)
+                    _add(m_v6.group(0))
+                except ValueError:
+                    pass
+            # Bare IPv6 (e.g. 2001:db8::1 or ::1)
+            no_brackets = _IPV6_BRACKET_RE.sub(" ", stripped)
+            for cand_v6 in _IPV6_CANDIDATE_RE.findall(no_brackets):
+                try:
+                    ipaddress.IPv6Address(cand_v6)
+                    _add(cand_v6)
                 except ValueError:
                     pass
             # Hex IPv4 (e.g. 0x08080808 -> 8.8.8.8)
@@ -253,6 +381,9 @@ class ScopeGuard:
                         _add(".".join(str(o) for o in octets))
                 except ValueError:
                     pass
+            # Bare hostnames / user@host / @nameserver positional args
+            for h in ScopeGuard._extract_positional_host_candidates(text):
+                _add(h)
         return targets
 
     def render_namespace_wrapper(self, netns_name: str = "kcu_scoped") -> str:
@@ -271,11 +402,30 @@ class ScopeGuard:
         )
 
     def check_command(self, command: str) -> ScopeCheckResult:
+        """Best-effort command pre-filter. NOT the security boundary — nftables inside guest is.
+
+        Fails closed if signature/window is invalid OR if a network tool is detected
+        without any parseable target.
+        """
         self._maybe_reload()
         if not self.enabled:
             return ScopeCheckResult(True, "scope_guard_disabled")
+        sig_ok, sig_msg = self.verify_signature()
+        if not sig_ok:
+            return ScopeCheckResult(False, f"Scope signature invalid: {sig_msg}", [], [sig_msg])
+        win_ok, win_msg = self._check_time_window()
+        if not win_ok:
+            return ScopeCheckResult(False, win_msg, [], [win_msg])
+        has_net_tool = self._has_network_tool(command)
         targets = self.extract_targets_from_command(command)
         if not targets:
+            if has_net_tool:
+                return ScopeCheckResult(
+                    False,
+                    "network_tool_target_unparsed: fail-closed block (could not determine target)",
+                    [],
+                    ["unparsed_network_target"],
+                )
             return ScopeCheckResult(True, "no_network_targets_detected")
         violations: list[str] = []
         for t in targets:
@@ -286,11 +436,40 @@ class ScopeGuard:
             return ScopeCheckResult(False, "; ".join(violations), targets, violations)
         return ScopeCheckResult(True, "all_targets_in_scope", targets)
 
+    def ensure_guest_nftables(self, guest: Any) -> tuple[bool, str]:
+        """Apply kcu_scope nftables rules inside the Kali guest (fails closed on any error)."""
+        self._maybe_reload()
+        if not self.enabled:
+            return True, "scope_guard_disabled"
+        sig_ok, sig_msg = self.verify_signature()
+        if not sig_ok:
+            return False, f"Scope signature invalid: {sig_msg}"
+        win_ok, win_msg = self._check_time_window()
+        if not win_ok:
+            return False, win_msg
+        rules = self.render_nftables_rules()
+        b64 = base64.b64encode(rules.encode("utf-8")).decode("ascii")
+        cmd = (
+            f"printf '%s' '{b64}' | base64 -d > /tmp/kcu_scope.nft "
+            "&& nft -f /tmp/kcu_scope.nft "
+            "&& nft list table inet kcu_scope >/dev/null"
+        )
+        try:
+            res = guest.run_shell(cmd, timeout_sec=15.0)
+        except Exception as exc:
+            return False, f"nftables enforcement error: {exc}"
+        if getattr(res, "returncode", 1) != 0:
+            err = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "non-zero exit").strip()
+            return False, f"nftables enforcement failed: {err}"
+        return True, "nftables_enforced"
+
     def render_nftables_rules(self) -> str:
         """Generate a strict egress nftables ruleset enforcing allowed_cidrs & rate limit inside Kali."""
         self._maybe_reload()
         v4_allowed = [str(n) for n in self._allowed_networks() if n.version == 4]
         v4_blocked = [str(n) for n in self._blocked_networks() if n.version == 4]
+        v6_allowed = [str(n) for n in self._allowed_networks() if n.version == 6]
+        v6_blocked = [str(n) for n in self._blocked_networks() if n.version == 6]
         rate = max(1, min(int(self.data.get("max_requests_per_sec", 10)), 1000))
         lines = [
             "flush table inet kcu_scope",
@@ -304,10 +483,16 @@ class ScopeGuard:
         ]
         for b in v4_blocked:
             lines.append(f"    ip daddr {b} drop")
+        for b6 in v6_blocked:
+            lines.append(f"    ip6 daddr {b6} drop")
         for a in v4_allowed:
             if a.startswith("127."):
                 continue
             lines.append(f"    ip daddr {a} limit rate {rate}/second accept")
+        for a6 in v6_allowed:
+            if a6 in ("::1/128", "::1"):
+                continue
+            lines.append(f"    ip6 daddr {a6} limit rate {rate}/second accept")
         lines.append("    counter reject with icmp type admin-prohibited")
         lines.append("  }")
         lines.append("}")
