@@ -59,13 +59,30 @@ class SecurityPipeline:
         if not chk.allowed:
             raise PermissionError(f"ScopeGuard blocked target '{target_url}': {chk.reason}")
 
-    def _curl_fetch(self, url: str) -> tuple[dict[str, Any], str, float]:
+    @staticmethod
+    def _extract_curl_request(stderr: str) -> str:
+        """Extract actual outgoing HTTP request lines from curl -v stderr."""
+        req_lines: list[str] = []
+        for raw_ln in (stderr or "").splitlines():
+            ln = raw_ln.rstrip("\r")
+            if ln.startswith("> "):
+                req_lines.append(ln[2:])
+            elif ln == ">":
+                req_lines.append("")
+        return "\r\n".join(req_lines).strip("\r\n") + ("\r\n\r\n" if req_lines else "")
+
+    def _curl_fetch_with_request(self, url: str) -> tuple[dict[str, Any], str, str, float]:
         q_url = shlex.quote(url)
         t0 = time.perf_counter()
-        res = self.guest.run_shell(f"curl -sSi --max-time 10 -- {q_url}", timeout_sec=18.0)
+        res = self.guest.run_shell(f"curl -sSi -v --max-time 10 -- {q_url}", timeout_sec=18.0)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         parsed = parse_curl_response(res.stdout, elapsed_ms=elapsed_ms)
-        return parsed, res.stdout, elapsed_ms
+        raw_req = self._extract_curl_request(res.stderr)
+        return parsed, res.stdout, raw_req, elapsed_ms
+
+    def _curl_fetch(self, url: str) -> tuple[dict[str, Any], str, float]:
+        parsed, raw_stdout, _raw_req, elapsed_ms = self._curl_fetch_with_request(url)
+        return parsed, raw_stdout, elapsed_ms
 
     def run_parsed_scan(
         self,
@@ -385,11 +402,12 @@ class SecurityPipeline:
         if not is_retest and not repro_ok and not deterministic_proof:
             self.db.record_counter_evidence(finding_id, "replay_failed", diff["verdict"])
 
+        chain_pre = self.db.verify_evidence_chain()
         gate_ok, missing = evaluate_evidence_gate(
             has_request=bool(nmap_cmd),
             has_response=bool(r_nm.stdout),
             has_repro_command=bool(finding.get("repro_command") or nmap_cmd),
-            has_sha256_chain=True,
+            has_sha256_chain=bool(chain_pre["integrity_ok"]),
         )
         new_status = transition_state(
             tool_count=len(finding["tools_seen"]),
@@ -412,14 +430,6 @@ class SecurityPipeline:
         if cal["temperature"] != 1.0:
             brk.append(f"calibrated_temp={cal['temperature']} (raw={raw_conf:.2f} -> {conf:.2f})")
 
-        if not is_retest and new_status in ("VERIFIED", "REFUTED"):
-            self.db.record_calibration_outcome(
-                finding_id,
-                predicted_prob=pre_conf,
-                actual_outcome=1 if new_status == "VERIFIED" else 0,
-                source="verifier",
-            )
-
         finding["status"] = new_status
         finding["confidence_score"] = conf
         finding["confidence_breakdown"] = brk
@@ -429,6 +439,22 @@ class SecurityPipeline:
             negative_control=diff, screenshot_bytes=shot_bytes, screenshot_ext=shot_ext,
             keys_dir=self.bundles_root.parent / "keys",
         )
+        chain_post = self.db.verify_evidence_chain()
+        if not chain_post["integrity_ok"] and new_status == "VERIFIED":
+            gate_ok = False
+            if "evidence_sha256_chain" not in missing:
+                missing.append("evidence_sha256_chain")
+            new_status = "REPRODUCED"
+            finding["status"] = new_status
+
+        if not is_retest and new_status in ("VERIFIED", "REFUTED"):
+            self.db.record_calibration_outcome(
+                finding_id,
+                predicted_prob=pre_conf,
+                actual_outcome=1 if new_status == "VERIFIED" else 0,
+                source="verifier",
+            )
+
         self.db.update_finding_state(finding_id, status=new_status, confidence_score=conf, breakdown=brk)
         self.db.record_verification_run(
             finding_id,
@@ -490,7 +516,7 @@ class SecurityPipeline:
         # Fresh independent execution
         parsed_url = urlparse(url_guess)
         base_url = f"{parsed_url.scheme}://{parsed_url.hostname}:{parsed_url.port or (443 if parsed_url.scheme == 'https' else 80)}"
-        probe_p, raw_probe, _ = self._curl_fetch(url_guess)
+        probe_p, raw_probe, raw_req, _ = self._curl_fetch_with_request(url_guess)
         base_p, _, _ = self._curl_fetch(f"{base_url}/")
         ctrl_p, _, _ = self._curl_fetch(f"{base_url}/kcu_ctrl_{uuid.uuid4().hex[:8]}")
 
@@ -568,7 +594,6 @@ class SecurityPipeline:
             control_body=ctrl_p["body_preview"],
         )
 
-        raw_req = f"GET {parsed_url.path or '/'} HTTP/1.1\r\nHost: {parsed_url.netloc}\r\nUser-Agent: Kali-MCP-Only-Verifier/3.0\r\nConnection: close\r\n\r\n"
         shot_bytes = None
         shot_ext = "png"
         if capture_screenshot and self.screenshot_fn:
@@ -583,11 +608,12 @@ class SecurityPipeline:
         if not is_retest and not repro_ok and not deterministic_proof:
             self.db.record_counter_evidence(finding_id, "replay_failed", diff["verdict"])
 
+        chain_pre = self.db.verify_evidence_chain()
         gate_ok, missing = evaluate_evidence_gate(
             has_request=bool(raw_req),
             has_response=bool(raw_probe),
             has_repro_command=bool(repro),
-            has_sha256_chain=True,  # Bundle below writes >= 7 SHA-256 chained artifacts
+            has_sha256_chain=bool(chain_pre["integrity_ok"]),
         )
 
         # Compute final state FIRST so signed finding.json always matches SQLite
@@ -612,15 +638,6 @@ class SecurityPipeline:
         if cal["temperature"] != 1.0:
             brk.append(f"calibrated_temp={cal['temperature']} (raw={raw_conf:.2f} -> {conf:.2f})")
 
-        # Record honest pre-verification probability only for initial verification (not post-patch retest)
-        if not is_retest and new_status in ("VERIFIED", "REFUTED"):
-            self.db.record_calibration_outcome(
-                finding_id,
-                predicted_prob=pre_conf,
-                actual_outcome=1 if new_status == "VERIFIED" else 0,
-                source="verifier",
-            )
-
         finding["status"] = new_status
         finding["confidence_score"] = conf
         finding["confidence_breakdown"] = brk
@@ -630,6 +647,23 @@ class SecurityPipeline:
             negative_control=diff, screenshot_bytes=shot_bytes, screenshot_ext=shot_ext,
             keys_dir=self.bundles_root.parent / "keys",
         )
+        chain_post = self.db.verify_evidence_chain()
+        if not chain_post["integrity_ok"] and new_status == "VERIFIED":
+            gate_ok = False
+            if "evidence_sha256_chain" not in missing:
+                missing.append("evidence_sha256_chain")
+            new_status = "REPRODUCED"
+            finding["status"] = new_status
+
+        # Record honest pre-verification probability only for initial verification (not post-patch retest)
+        if not is_retest and new_status in ("VERIFIED", "REFUTED"):
+            self.db.record_calibration_outcome(
+                finding_id,
+                predicted_prob=pre_conf,
+                actual_outcome=1 if new_status == "VERIFIED" else 0,
+                source="verifier",
+            )
+
         self.db.update_finding_state(finding_id, status=new_status, confidence_score=conf, breakdown=brk)
         self.db.record_verification_run(
             finding_id,

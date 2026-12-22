@@ -95,9 +95,11 @@ def test_verify_specific_header_cookie_no_retest_poisoning_and_honest_calibratio
         assert db.get_calibration_stats()["sample_count"] == 0
 
         # Signed finding.json must match final status!
-        # Now run a normal verify when X-Powered-By IS present
+        # Now run a normal verify when X-Powered-By IS present (with captured curl -v request stderr)
         fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
-            0, "HTTP/1.1 200 OK\r\nServer: Apache\r\nX-Powered-By: PHP/8.2\r\n\r\n<html>ok</html>", ""
+            0,
+            "HTTP/1.1 200 OK\r\nServer: Apache\r\nX-Powered-By: PHP/8.2\r\n\r\n<html>ok</html>",
+            "> GET / HTTP/1.1\r\n> Host: 127.0.0.1:8080\r\n> User-Agent: curl/8.9.1\r\n> \r\n",
         )
         ver = pipe.verify_finding(fid)
         signed_finding = json.loads((Path(ver["bundle"]["bundle_dir"]) / "finding.json").read_text(encoding="utf-8"))
