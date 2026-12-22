@@ -90,7 +90,7 @@ def parse_curl_response(raw: str, elapsed_ms: float | None = None) -> dict[str, 
         if kl == "set-cookie":
             cookies.append(_parse_cookie(vs))
 
-    missing_sec = [h for h in REQUIRED_SECURITY_HEADERS if h not in headers]
+    missing_sec = [h for h in REQUIRED_SECURITY_HEADERS if h not in headers] if status_code > 0 else []
     exposed_tech = {k: headers[k] for k in ("server", "x-powered-by", "x-aspnet-version", "via") if k in headers}
     title_m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
     norm_body = normalize_body_for_diff(body)

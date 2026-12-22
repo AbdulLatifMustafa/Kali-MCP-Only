@@ -322,6 +322,35 @@ class SecurityPipeline:
         base_p, _, _ = self._curl_fetch(f"{base_url}/")
         ctrl_p, _, _ = self._curl_fetch(f"{base_url}/kcu_ctrl_{uuid.uuid4().hex[:8]}")
 
+        if probe_p["status_code"] == 0:
+            self.db.record_verification_run(
+                finding_id,
+                baseline_digest=base_p["normalized_body_sha256"],
+                probe_digest=probe_p["normalized_body_sha256"],
+                control_digest=ctrl_p["normalized_body_sha256"],
+                diff_score=0.0,
+                repro_ok=False,
+                fresh_context=True,
+                verdict="INCONCLUSIVE",
+                notes="target_unreachable (status_code=0)",
+            )
+            return {
+                "finding_id": finding_id,
+                "status": "INCONCLUSIVE",
+                "reason": "target_unreachable",
+                "confidence_score": pre_conf,
+                "confidence_breakdown": list(finding.get("confidence_breakdown") or []),
+                "evidence_gate_ok": False,
+                "missing_evidence": ["target_response"],
+                "differential": {
+                    "passed": None,
+                    "verdict": "INCONCLUSIVE_UNREACHABLE",
+                    "diff_score": 0.0,
+                    "status_triple": [base_p["status_code"], probe_p["status_code"], ctrl_p["status_code"]],
+                },
+                "bundle": None,
+            }
+
         deterministic_proof = False
         repro_ok = False
         details = finding.get("details") or {}
