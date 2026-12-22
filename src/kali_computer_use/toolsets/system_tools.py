@@ -53,11 +53,15 @@ class SystemToolset(BaseToolRegistrar):
                 lambda: mgr.ops.list_directory(path, show_hidden=show_hidden),
             )
 
-        @server.tool(name="kali_read_file", description="Read a text file inside Kali with optional line range and byte cap.")
-        def kali_read_file(path: str, start_line: int = 1, end_line: int | None = None, max_bytes: int = 131072) -> str:
+        @server.tool(name="kali_read_file", description="Read a text file inside Kali with optional line range and byte cap (Level 4 for secrets).")
+        def kali_read_file(
+            path: str, start_line: int = 1, end_line: int | None = None,
+            max_bytes: int = 131072, approval_id: str | None = None,
+        ) -> str:
             return self.guarded_call(
                 "kali_read_file", {"path": path, "start_line": start_line, "end_line": end_line, "max_bytes": max_bytes},
                 lambda: mgr.ops.read_file(path, start_line=start_line, end_line=end_line, max_bytes=max_bytes),
+                approval_id=approval_id,
             )
 
         @server.tool(name="kali_write_file", description="Create, overwrite, or append a text file inside Kali (Level 4 for system paths).")
@@ -71,11 +75,15 @@ class SystemToolset(BaseToolRegistrar):
                 auth_params={"path": path, "content": content, "append": append, "create_parents": create_parents},
             )
 
-        @server.tool(name="kali_search_files", description="Search files by name pattern or inside contents inside Kali.")
-        def kali_search_files(path: str, pattern: str, max_results: int = 100, content_search: bool = False) -> str:
+        @server.tool(name="kali_search_files", description="Search files by name pattern or inside contents inside Kali (Level 4 for secrets/broad content search).")
+        def kali_search_files(
+            path: str, pattern: str, max_results: int = 100,
+            content_search: bool = False, approval_id: str | None = None,
+        ) -> str:
             return self.guarded_call(
                 "kali_search_files", {"path": path, "pattern": pattern, "max_results": max_results, "content_search": content_search},
                 lambda: mgr.ops.search_files(path, pattern, max_results=max_results, content_search=content_search),
+                approval_id=approval_id,
             )
 
         @server.tool(name="kali_file_info", description="Inspect file/directory metadata and SHA-256 (for files <=20MB).")

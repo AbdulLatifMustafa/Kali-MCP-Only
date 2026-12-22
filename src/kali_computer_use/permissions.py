@@ -337,6 +337,73 @@ def format_approval_summary(tool_name: str, params: dict[str, Any], params_sha25
     return f"{tool_name} | sha256={params_sha256} | params={body}"
 
 
+_SECRET_READ_PREFIXES = (
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/ssl/private",
+    "/root/.ssh",
+    "/root/.gnupg",
+    "/root/.aws",
+    "/root/.kube",
+    "/root/.docker",
+)
+_SECRET_READ_SUBPATHS = (
+    "/.ssh/",
+    "/.gnupg/",
+    "/.aws/",
+    "/.kube/",
+    "/.docker/config.json/",
+)
+_SECRET_READ_BASENAME_RE = re.compile(
+    r"^(?:\.env(?:\..*)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|"
+    r"id_(?:rsa|ed25519|ecdsa|dsa)(?:\..+)?|"
+    r".*\.(?:pem|key|p12|pfx)|"
+    r".*(?:secret|token|password|passwd|credential).*)$",
+    re.IGNORECASE,
+)
+_BROAD_CONTENT_SEARCH_ROOTS = frozenset({"/", "/etc", "/root", "/home", "/proc"})
+
+
+def classify_read_path(path: str, *, content_search: bool = False) -> tuple[int, str | None]:
+    """Return (required_level, reason) for guest read/search/copy_from paths.
+
+    Returns (4, reason) for secret locations (keys, shadow, tokens, env files, proc environ,
+    or broad content search over system roots); returns (1, None) otherwise.
+    """
+    raw = (path or "").replace("\\", "/").strip()
+    if not raw or "\x00" in raw:
+        return 4, "invalid read path"
+    norm = (
+        posixpath.normpath(raw)
+        if raw.startswith("/")
+        else posixpath.normpath("/" + raw[2:])
+        if raw.startswith("~/")
+        else raw
+    )
+    low = norm.lower()
+    if not raw.startswith("/") and not raw.startswith("~"):
+        return 4, f"relative read path requires Level 4 approval ({raw})"
+    for prefix in _SECRET_READ_PREFIXES:
+        if low == prefix or low.startswith(prefix + "/"):
+            return 4, f"read of secret path ({prefix})"
+    if re.match(r"^/proc/[^/]+/environ$", low):
+        return 4, "read of process environment (/proc/*/environ)"
+    padded = low if low.endswith("/") else low + "/"
+    for sub in _SECRET_READ_SUBPATHS:
+        if sub in padded:
+            return 4, f"read of secret user path ({sub.strip('/')})"
+    base = posixpath.basename(low)
+    if base and _SECRET_READ_BASENAME_RE.match(base):
+        return 4, f"read of potential secret file ({base})"
+    if content_search and (
+        low in _BROAD_CONTENT_SEARCH_ROOTS
+        or re.fullmatch(r"/home/[^/]+", low)
+    ):
+        return 4, f"broad content search on sensitive root ({norm})"
+    return 1, None
+
+
 def classify_write_path(path: str) -> tuple[int, str | None]:
     """Return (required_level, sensitive_reason) for a guest filesystem write (traversal-safe)."""
     raw = (path or "").replace("\\", "/").strip()
@@ -470,6 +537,22 @@ class PermissionManager:
             return classify_write_path(resolved)
         return lvl, reason
 
+    def _resolve_and_classify_read(self, path: str, *, default_level: int, content_search: bool = False) -> tuple[int, str | None]:
+        lvl, reason = classify_read_path(path, content_search=content_search)
+        if lvl == 4:
+            return 4, reason
+        if self.resolve_guest_path_fn is not None:
+            try:
+                resolved = str(self.resolve_guest_path_fn(path) or "").strip()
+            except Exception as exc:
+                return 4, f"could not resolve guest path '{path}' ({exc})"
+            if not resolved or not resolved.startswith("/"):
+                return 4, f"guest path resolution returned invalid path for '{path}'"
+            r_lvl, r_reason = classify_read_path(resolved, content_search=content_search)
+            if r_lvl == 4:
+                return 4, r_reason
+        return default_level, None
+
     def _check_active_window_for_input(self, action_label: str) -> tuple[bool, str | None]:
         if self.active_window_fn is None:
             return True, f"{action_label}: focused window cannot be verified (fail-closed)"
@@ -514,6 +597,19 @@ class PermissionManager:
         elif tool_name == "kali_copy_to":
             target_path = str(params.get("guest_path", ""))
             required_level, sensitive_reason = self._resolve_and_classify_write(target_path)
+        elif tool_name == "kali_read_file":
+            target_path = str(params.get("path", ""))
+            required_level, sensitive_reason = self._resolve_and_classify_read(target_path, default_level=1)
+        elif tool_name == "kali_search_files":
+            target_path = str(params.get("path", ""))
+            required_level, sensitive_reason = self._resolve_and_classify_read(
+                target_path,
+                default_level=1,
+                content_search=bool(params.get("content_search", False)),
+            )
+        elif tool_name == "kali_copy_from":
+            target_path = str(params.get("guest_path", ""))
+            required_level, sensitive_reason = self._resolve_and_classify_read(target_path, default_level=3)
         elif tool_name == "kali_type_text":
             txt = str(params.get("text", ""))
             if _has_non_ascii_text(txt):

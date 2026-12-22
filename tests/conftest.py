@@ -143,6 +143,11 @@ class FakeGuestBridge:
             return GuestExecResult(0, '{"path": "/home/kali/note.txt", "size": 5, "total_lines": 1, "start_line": 1, "end_line": 1, "truncated": false, "content": "hello"}', "")
         if "b64decode" in command and "bytes_written" in command:
             return GuestExecResult(0, '{"path": "/home/kali/out.txt", "bytes_written": 5, "append": false, "total_size": 5}', "")
+        if "aW1wb3J0IG9zLCBzeXM7IHByaW50KG9zLnBhdGgucmVhbHBhdGgob3MucGF0aC5leHBhbmR1c2VyKHN5cy5hcmd2WzFdKSkp" in command:
+            # Fake resolve_path: return last whitespace-delimited token (unquoted)
+            import shlex
+            tok = shlex.split(command)[-1]
+            return GuestExecResult(0, f"{tok}\n", "")
         if "sha256" in command and "lstat" in command:
             return GuestExecResult(0, '{"path": "/home/kali/note.txt", "exists": true, "size": 5, "type": "file", "sha256": "abc"}', "")
         return GuestExecResult(0, f"OK: {command}\n", "")
