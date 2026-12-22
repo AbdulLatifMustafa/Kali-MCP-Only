@@ -500,6 +500,20 @@ class SecurityPipeline:
         deterministic_proof = False
         repro_ok = False
         details = finding.get("details") or {}
+        if is_retest and cat == "cookie_missing_flags":
+            name = str(details.get("name", "")).strip()
+            seen = [c for c in probe_p["cookies"] if c["name"] == name] if name else list(probe_p["cookies"])
+            if not seen:
+                return self._inconclusive_result(
+                    finding,
+                    pre_conf=pre_conf,
+                    reason="cookie not observed",
+                    notes=f"cookie '{name}' absent from response" if name else "no cookies observed in response",
+                    base_digest=base_p["normalized_body_sha256"],
+                    probe_digest=probe_p["normalized_body_sha256"],
+                    ctrl_digest=ctrl_p["normalized_body_sha256"],
+                    status_triple=triple,
+                )
         if cat == "cookie_missing_flags":
             target_ck = str(details.get("name", "")).strip()
             if target_ck:

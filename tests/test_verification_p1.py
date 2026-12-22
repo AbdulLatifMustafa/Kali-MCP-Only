@@ -320,5 +320,23 @@ def test_verify_and_retest_require_comparable_baseline_and_block_403(tmp_path: P
         fake_guest.run_shell = baseline_403
         assert pipe.verify_finding(fid_cookie)["status"] == "INCONCLUSIVE"
         assert db.get_finding(fid_cookie)["status"] == "OBSERVED"
+
+        # 4. 200 WAF/block page where cookie is ABSENT on retest -> INCONCLUSIVE (not REMEDIATED!)
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
+            0, "HTTP/1.1 200 OK\r\n\r\n<html>blocked by waf</html>", verbose_err
+        )
+        ret_absent = pipe.retest_finding(fid_cookie)
+        assert ret_absent["status"] == "INCONCLUSIVE"
+        assert ret_absent["reason"] == "cookie not observed"
+        assert ret_absent["fixed"] is False
+        assert db.get_finding(fid_cookie)["status"] == "OBSERVED"
+        assert db.count_counter_evidence(fid_cookie) == 0
+
+        # 5. Healthy 200 where cookie IS present WITH HttpOnly + Secure + SameSite -> REMEDIATED!
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
+            0, "HTTP/1.1 200 OK\r\nSet-Cookie: SID=1; Path=/; HttpOnly; Secure; SameSite=Lax\r\n\r\n<html>ok</html>", verbose_err
+        )
+        ret_fixed = pipe.retest_finding(fid_cookie)
+        assert ret_fixed["status"] == "REMEDIATED" and ret_fixed["fixed"] is True
     finally:
         db.close()
