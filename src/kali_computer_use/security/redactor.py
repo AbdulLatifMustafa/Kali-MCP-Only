@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 _SCRUB_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S), "***REDACTED_PRIVATE_KEY***"),
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.DOTALL), "***REDACTED_PRIVATE_KEY***"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}\b"), "***REDACTED_JWT***"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "***REDACTED_AWS_KEY***"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "***REDACTED_GH_TOKEN***"),

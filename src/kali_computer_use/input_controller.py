@@ -8,7 +8,12 @@ from typing import Any, Literal
 
 from .config import AppConfig
 from .guest_bridge import GuestBridge
-from .scancodes import combo_to_scancodes, has_non_ascii, key_to_make_break, text_to_scancodes
+from .scancodes import (
+    combo_to_scancodes,
+    has_non_ascii,
+    key_to_make_break,
+    text_to_scancodes,
+)
 from .state import ControlStateStore
 from .vbox_adapter import VirtualBoxAdapter
 
@@ -117,8 +122,8 @@ class InputController:
         try:
             for i in range(1, steps + 1):
                 self.state_store.assert_can_act()
-                ix = int(round(sx + (end_x - sx) * (i / steps)))
-                iy = int(round(sy + (end_y - sy) * (i / steps)))
+                ix = round(sx + (end_x - sx) * (i / steps))
+                iy = round(sy + (end_y - sy) * (i / steps))
                 ex, ey = self.vbox.put_mouse_event_absolute(ix, iy, 0, 0, mask)
                 self._sleep_guard(0.02)
         finally:

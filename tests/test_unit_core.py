@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
-import json
 import pytest
 
 from kali_computer_use.audit import AuditLogger
 from kali_computer_use.config import redact_secrets
-from kali_computer_use.permissions import PermissionDeniedError, PermissionManager, classify_command
-from kali_computer_use.scancodes import combo_to_scancodes, has_non_ascii, text_to_scancodes
-from kali_computer_use.state import AutomationPausedError, ControlStateStore, EmergencyStopActiveError
+from kali_computer_use.permissions import (
+    PermissionManager,
+    classify_command,
+)
+from kali_computer_use.scancodes import (
+    combo_to_scancodes,
+    has_non_ascii,
+    text_to_scancodes,
+)
+from kali_computer_use.state import (
+    AutomationPausedError,
+    ControlStateStore,
+    EmergencyStopActiveError,
+)
 
 
 def test_secret_redaction() -> None:

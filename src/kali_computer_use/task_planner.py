@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import threading
@@ -146,7 +147,8 @@ class TaskPlanner:
             for p in self.tasks_dir.glob("*/task.json"):
                 try:
                     items.append(TaskRecord.model_validate(json.loads(p.read_text(encoding="utf-8"))))
-                except Exception:
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid task file %s: %s", p, exc)
                     continue
         items.sort(key=lambda t: t.updated_at, reverse=True)
         return [

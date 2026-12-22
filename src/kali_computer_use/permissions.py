@@ -7,8 +7,9 @@ import json
 import posixpath
 import re
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .state import ControlStateStore, compute_params_sha256
 

@@ -18,8 +18,8 @@ REQUIRED_SECURITY_HEADERS = (
 
 _VOLATILE_RE_LIST = (
     re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b"),
-    re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I),
-    re.compile(r"\b[0-9a-f]{24,}\b", re.I),
+    re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE),
+    re.compile(r"\b[0-9a-f]{24,}\b", re.IGNORECASE),
     re.compile(r"\b\d{10,13}\b"),
 )
 
@@ -92,7 +92,7 @@ def parse_curl_response(raw: str, elapsed_ms: float | None = None) -> dict[str, 
 
     missing_sec = [h for h in REQUIRED_SECURITY_HEADERS if h not in headers] if status_code > 0 else []
     exposed_tech = {k: headers[k] for k in ("server", "x-powered-by", "x-aspnet-version", "via") if k in headers}
-    title_m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
     norm_body = normalize_body_for_diff(body)
 
     return {

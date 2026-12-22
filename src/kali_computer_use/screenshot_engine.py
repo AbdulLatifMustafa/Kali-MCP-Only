@@ -98,8 +98,8 @@ class ScreenshotEngine:
         scale_y = 1.0
         if target_max_w and out_w > target_max_w:
             ratio = target_max_w / float(out_w)
-            new_w = max(1, int(round(out_w * ratio)))
-            new_h = max(1, int(round(out_h * ratio)))
+            new_w = max(1, round(out_w * ratio))
+            new_h = max(1, round(out_h * ratio))
             img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             scale_x = out_w / float(new_w)
             scale_y = out_h / float(new_h)

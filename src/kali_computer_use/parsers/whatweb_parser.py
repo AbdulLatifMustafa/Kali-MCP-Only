@@ -12,7 +12,7 @@ _PLUGIN_RE = re.compile(r"([A-Za-z0-9_-]+)\[([^\]]*)\]")
 
 def parse_whatweb_output(raw: str) -> dict[str, Any]:
     text = raw.strip()
-    if text.startswith("[") or text.startswith("{"):
+    if text.startswith(("[", "{")):
         try:
             payload = json.loads(text)
             rows = payload if isinstance(payload, list) else [payload]

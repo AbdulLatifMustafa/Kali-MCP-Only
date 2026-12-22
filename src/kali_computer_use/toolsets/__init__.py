@@ -31,8 +31,8 @@ def register_all_toolsets(server: MCPServer, mgr: Any) -> list[BaseToolRegistrar
 __all__ = [
     "TOOLSET_CLASSES",
     "DesktopToolset",
+    "SecurityToolset",
     "SystemToolset",
     "WorkflowToolset",
-    "SecurityToolset",
     "register_all_toolsets",
 ]

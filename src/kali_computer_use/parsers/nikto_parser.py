@@ -12,7 +12,7 @@ _ITEM_RE = re.compile(r"^\+\s*(?:\[(\d+)\]\s*)?([^:]+):\s*(.+)$")
 
 def parse_nikto_output(raw: str) -> dict[str, Any]:
     text = raw.strip()
-    if text.startswith("{") or text.startswith("["):
+    if text.startswith(("{", "[")):
         try:
             obj = json.loads(text)
             if isinstance(obj, list):

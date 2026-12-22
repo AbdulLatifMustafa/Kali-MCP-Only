@@ -213,7 +213,7 @@ class EvidenceManager:
                     "",
                     f"- **Objective:** {task_data.get('objective', '')}",
                     f"- **Status:** `{task_data.get('status', 'unknown')}`",
-                    f"- **Steps:**",
+                    "- **Steps:**",
                     "",
                     "| # | Step | Status | Expected | Actual |",
                     "| :-: | :--- | :---: | :--- | :--- |",

@@ -13,10 +13,11 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, TypeVar
 
 from .config import AppConfig
 
@@ -406,6 +407,7 @@ class VirtualBoxAdapter:
                 cmd.append(str(screen_id))
             proc = subprocess.run(
                 cmd,
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=self.config.screenshot_timeout_sec,
@@ -417,6 +419,7 @@ class VirtualBoxAdapter:
                 )
             data = tmp_path.read_bytes()
             from io import BytesIO
+
             from PIL import Image
 
             with Image.open(BytesIO(data)) as im:
@@ -516,6 +519,7 @@ class VirtualBoxAdapter:
         target = self.config.vm_uuid or self.config.vm_name
         proc = subprocess.run(
             [self.config.vboxmanage_path, "startvm", target, "--type", norm],
+            check=False,
             capture_output=True,
             text=True,
             timeout=60.0,
@@ -544,7 +548,7 @@ class VirtualBoxAdapter:
         target = self.config.vm_uuid or self.config.vm_name
         proc = subprocess.run(
             [self.config.vboxmanage_path, "controlvm", target, "pause"],
-            capture_output=True, text=True, timeout=15.0,
+            check=False, capture_output=True, text=True, timeout=15.0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return {"ok": proc.returncode == 0, "action": "pause", "stderr": proc.stderr.strip()}
@@ -553,7 +557,7 @@ class VirtualBoxAdapter:
         target = self.config.vm_uuid or self.config.vm_name
         proc = subprocess.run(
             [self.config.vboxmanage_path, "controlvm", target, "resume"],
-            capture_output=True, text=True, timeout=15.0,
+            check=False, capture_output=True, text=True, timeout=15.0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return {"ok": proc.returncode == 0, "action": "resume", "stderr": proc.stderr.strip()}

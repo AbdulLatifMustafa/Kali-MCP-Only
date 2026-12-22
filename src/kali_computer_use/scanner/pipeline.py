@@ -15,7 +15,11 @@ from ..guest_bridge import GuestBridge
 from ..intelligence.attack_graph import build_attack_graph
 from ..intelligence.confidence import compute_confidence_score
 from ..intelligence.drift import compute_drift
-from ..intelligence.remediation import check_outdated_versions, generate_defense_bundle, get_rule_metadata
+from ..intelligence.remediation import (
+    check_outdated_versions,
+    generate_defense_bundle,
+    get_rule_metadata,
+)
 from ..parsers.curl_parser import parse_curl_response
 from ..parsers.nmap_parser import parse_nmap_output
 from ..parsers.robots_parser import parse_robots_txt
@@ -32,7 +36,7 @@ from .tools import SCANNER_REGISTRY, ScanContext
 
 
 def _fp(target_url: str, category: str, detail_key: str) -> str:
-    return hashlib.sha256(f"{target_url.rstrip('/').lower()}|{category}|{detail_key}".encode("utf-8")).hexdigest()[:24]
+    return hashlib.sha256(f"{target_url.rstrip('/').lower()}|{category}|{detail_key}".encode()).hexdigest()[:24]
 
 
 class SecurityPipeline:
@@ -346,7 +350,7 @@ class SecurityPipeline:
         new_status = transition_state(
             tool_count=len(finding["tools_seen"]),
             repro_ok=repro_ok,
-            diff_passed=True if deterministic_proof else False,
+            diff_passed=bool(deterministic_proof),
             evidence_gate_ok=gate_ok,
             deterministic_proof=deterministic_proof,
             counter_evidence_count=self.db.count_counter_evidence(finding_id),
@@ -431,7 +435,7 @@ class SecurityPipeline:
         cat = finding["category"]
         url_guess = ""
         for tok in repro.split():
-            if tok.startswith("http://") or tok.startswith("https://"):
+            if tok.startswith(("http://", "https://")):
                 url_guess = tok
                 break
         if not url_guess:
@@ -476,18 +480,21 @@ class SecurityPipeline:
             orig_status = self._original_baseline_status(finding["target_id"], parsed_url.path or "/")
             if orig_status is None and (parsed_url.path or "/") != "/":
                 orig_status = self._original_baseline_status(finding["target_id"], "/")
-            if orig_status is not None and not self._is_unhealthy_http_status(orig_status):
-                if (probe_p["status_code"] // 100) != (orig_status // 100):
-                    return self._inconclusive_result(
-                        finding,
-                        pre_conf=pre_conf,
-                        reason="response_not_comparable",
-                        notes=f"retest status {probe_p['status_code']} not comparable to original baseline {orig_status}",
-                        base_digest=base_p["normalized_body_sha256"],
-                        probe_digest=probe_p["normalized_body_sha256"],
-                        ctrl_digest=ctrl_p["normalized_body_sha256"],
-                        status_triple=triple,
-                    )
+            if (
+                orig_status is not None
+                and not self._is_unhealthy_http_status(orig_status)
+                and (probe_p["status_code"] // 100) != (orig_status // 100)
+            ):
+                return self._inconclusive_result(
+                    finding,
+                    pre_conf=pre_conf,
+                    reason="response_not_comparable",
+                    notes=f"retest status {probe_p['status_code']} not comparable to original baseline {orig_status}",
+                    base_digest=base_p["normalized_body_sha256"],
+                    probe_digest=probe_p["normalized_body_sha256"],
+                    ctrl_digest=ctrl_p["normalized_body_sha256"],
+                    status_triple=triple,
+                )
 
         deterministic_proof = False
         repro_ok = False

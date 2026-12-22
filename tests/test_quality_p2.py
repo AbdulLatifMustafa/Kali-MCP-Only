@@ -54,6 +54,7 @@ def test_render_nftables_rules_is_idempotent(tmp_path: Path) -> None:
 
 def test_version_and_tool_count_metadata_consistent() -> None:
     import re
+
     import tomllib
 
     from kali_computer_use import __version__
@@ -87,8 +88,11 @@ def test_scanner_has_one_class_per_tool_and_no_silent_except_pass() -> None:
     for p in sorted(src_root.rglob("*.py")):
         tree = ast.parse(p.read_text(encoding="utf-8"), str(p))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler):
-                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+            if (
+                isinstance(node, ast.ExceptHandler)
+                and len(node.body) == 1
+                and isinstance(node.body[0], ast.Pass)
+            ):
                     silent.append(f"{p.relative_to(src_root)}:{node.lineno}")
     assert not silent, f"Found silent except: pass blocks: {silent}"
 

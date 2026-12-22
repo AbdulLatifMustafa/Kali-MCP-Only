@@ -153,7 +153,7 @@ def test_modern_web_verification_oracles() -> None:
 
     # OOB nonce oracle
     n = make_oob_nonce()
-    assert verify_oob_hits(n["marker"], [f"/other", n["local_path"]])["confirmed"] is True
+    assert verify_oob_hits(n["marker"], ["/other", n["local_path"]])["confirmed"] is True
     assert verify_oob_hits(n["marker"], ["/unrelated"])["confirmed"] is False
 
     # Headless browser cookie oracle snippet compiles cleanly

@@ -711,7 +711,11 @@ class SecurityDB(BaseSQLiteRepository):
         return {"cal_id": cid, "finding_id": finding_id, "predicted_prob": p, "actual_outcome": y, "source": source, "recorded_at": now}
 
     def get_calibration_stats(self) -> dict[str, Any]:
-        from ..verification.calibration import compute_brier_score, compute_ece, fit_temperature
+        from ..verification.calibration import (
+            compute_brier_score,
+            compute_ece,
+            fit_temperature,
+        )
 
         with self._lock:
             rows = self._conn.execute("SELECT predicted_prob, actual_outcome FROM calibration_outcomes").fetchall()

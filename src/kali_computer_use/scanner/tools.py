@@ -5,8 +5,9 @@ from __future__ import annotations
 import shlex
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 from ..guest_bridge import GuestBridge
 from ..intelligence.remediation import check_outdated_versions

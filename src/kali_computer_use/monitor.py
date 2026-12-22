@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import re
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -76,8 +75,10 @@ def format_event(entry: dict[str, Any], source_label: str = "") -> str:
     lvl_col = RED if lvl == 4 else (YELLOW if lvl == 3 else (BLUE if lvl == 2 else CYAN))
 
     lines = [
-        f"{DIM}[{ts}]{RESET} {src_tag}{MAGENTA}<- AI{RESET} {BOLD}{WHITE}{tool}{RESET} "
-        f"{lvl_col}[L{lvl}]{RESET} {DIM}({approval}){RESET}"
+        (
+            f"{DIM}[{ts}]{RESET} {src_tag}{MAGENTA}<- AI{RESET} {BOLD}{WHITE}{tool}{RESET} "
+            f"{lvl_col}[L{lvl}]{RESET} {DIM}({approval}){RESET}"
+        )
     ]
 
     if params:

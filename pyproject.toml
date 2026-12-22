@@ -23,3 +23,13 @@ kali-mcp-only = "kali_computer_use.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff.lint]
+ignore = [
+    # Broad catches are intentional at MCP tool, parser, COM cleanup, and recovery boundaries
+    # (logged via logging.debug or converted to structured JSON error envelopes).
+    "BLE001",
+    # system_tools raises ValueError for invalid batch step dicts so handle_tool_exception
+    # maps it to the documented INVALID_INPUT MCP error code.
+    "TRY004",
+]

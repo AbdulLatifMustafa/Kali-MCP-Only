@@ -187,10 +187,10 @@ class VisualEngine:
                     sx = shot.scale_x or 1.0
                     sy = shot.scale_y or 1.0
                     scaled_roi = (
-                        int(round(region[0] / sx)),
-                        int(round(region[1] / sy)),
-                        int(round(region[2] / sx)),
-                        int(round(region[3] / sy)),
+                        round(region[0] / sx),
+                        round(region[1] / sy),
+                        round(region[2] / sx),
+                        round(region[3] / sy),
                     )
                 last_change = compute_region_diff(baseline, curr_img, scaled_roi)
             else:

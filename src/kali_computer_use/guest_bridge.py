@@ -155,6 +155,7 @@ class GuestBridge:
         try:
             proc = subprocess.run(
                 cmd,
+                check=False,
                 capture_output=True,
                 timeout=timeout + 5.0,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -309,6 +310,7 @@ class GuestBridge:
 
         proc = subprocess.run(
             cmd,
+            check=False,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -356,6 +358,7 @@ class GuestBridge:
 
         proc = subprocess.run(
             cmd,
+            check=False,
             capture_output=True,
             text=True,
             timeout=timeout,

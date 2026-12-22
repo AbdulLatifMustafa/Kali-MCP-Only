@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from typing import Any, Callable
+from typing import Any
 
 from .proof_engine import jaccard_similarity
 

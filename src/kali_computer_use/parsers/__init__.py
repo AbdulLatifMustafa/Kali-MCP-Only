@@ -56,17 +56,17 @@ PARSER_REGISTRY: dict[str, BaseParser] = {
 }
 
 __all__ = [
-    "BaseParser",
-    "NmapParser",
-    "CurlParser",
-    "WhatWebParser",
-    "NiktoParser",
-    "RobotsParser",
     "PARSER_REGISTRY",
-    "parse_nmap_output",
-    "parse_curl_response",
+    "BaseParser",
+    "CurlParser",
+    "NiktoParser",
+    "NmapParser",
+    "RobotsParser",
+    "WhatWebParser",
     "normalize_body_for_diff",
-    "parse_whatweb_output",
+    "parse_curl_response",
     "parse_nikto_output",
+    "parse_nmap_output",
     "parse_robots_txt",
+    "parse_whatweb_output",
 ]

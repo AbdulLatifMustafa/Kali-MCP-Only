@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kali_computer_use.guest_bridge import GuestExecResult
-from kali_computer_use.intelligence.remediation import generate_defense_bundle
 from kali_computer_use.mcp_server import build_server
 from kali_computer_use.scanner.pipeline import SecurityPipeline
 from kali_computer_use.security.scope_guard import ScopeGuard

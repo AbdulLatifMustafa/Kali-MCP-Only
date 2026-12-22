@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IGNORED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "data", "dist", "build"}
+IGNORED_DIRS = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".ruff_cache", "data", "dist", "build"}
 IGNORED_FILES = {"config.json", "scope.json"}
 TEXT_SUFFIXES = {".py", ".md", ".cmd", ".ps1", ".json", ".yml", ".yaml", ".toml", ".txt", ".gitignore", ""}
 

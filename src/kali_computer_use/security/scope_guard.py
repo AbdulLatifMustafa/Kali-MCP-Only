@@ -21,10 +21,11 @@ import os
 import re
 import shlex
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import unquote, urlparse
 
 _URL_RE = re.compile(r"https?://[^\s'\"`;|&<>()]+", re.IGNORECASE)
@@ -194,8 +195,7 @@ class ScopeGuard:
             host_part = raw.split("/")[0]
             if "@" in host_part:
                 host_part = host_part.rsplit("@", 1)[1]
-            if host_part.startswith("@"):
-                host_part = host_part[1:]
+            host_part = host_part.removeprefix("@")
             if host_part.startswith("["):
                 m_v6 = _IPV6_BRACKET_RE.fullmatch(host_part)
                 if m_v6:

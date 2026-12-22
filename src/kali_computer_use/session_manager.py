@@ -8,8 +8,9 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, TypeVar
 
 from .audit import AuditLogger
 from .config import AppConfig
@@ -24,7 +25,12 @@ from .permissions import PermissionDeniedError, PermissionManager
 from .scanner.pipeline import SecurityPipeline
 from .screenshot_engine import ScreenshotEngine
 from .security.scope_guard import ScopeGuard
-from .state import AutomationPausedError, ControlStateStore, EmergencyStopActiveError, utc_now_iso
+from .state import (
+    AutomationPausedError,
+    ControlStateStore,
+    EmergencyStopActiveError,
+    utc_now_iso,
+)
 from .storage.security_db import SecurityDB
 from .task_planner import TaskPlanner
 from .vbox_adapter import VirtualBoxAdapter

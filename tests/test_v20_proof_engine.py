@@ -12,7 +12,6 @@ from kali_computer_use.intelligence import (
     check_outdated_versions,
     compute_confidence_score,
     compute_drift,
-    generate_defense_bundle,
 )
 from kali_computer_use.mcp_server import build_server
 from kali_computer_use.parsers import (
