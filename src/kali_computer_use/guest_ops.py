@@ -26,6 +26,19 @@ class GuestOperations:
         except json.JSONDecodeError:
             return {"raw": out}
 
+    def resolve_path(self, path: str) -> str:
+        """Resolve ~, relative paths, and symlinks inside Kali (read-only)."""
+        py = "import os, sys; print(os.path.realpath(os.path.expanduser(sys.argv[1])))"
+        b64 = base64.b64encode(py.encode("utf-8")).decode("ascii")
+        cmd = f"python3 -c \"$(printf '%s' '{b64}' | base64 -d)\" {shlex.quote(path)}"
+        res = self.guest.run_shell(cmd, timeout_sec=10.0)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or res.stdout.strip() or f"resolve_path exit {res.returncode}")
+        lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+        if not lines:
+            raise RuntimeError(f"resolve_path returned empty output for {path!r}")
+        return lines[-1]
+
     def list_directory(self, path: str = "~", show_hidden: bool = False) -> dict[str, Any]:
         py = (
             "import json, os, stat, sys\n"

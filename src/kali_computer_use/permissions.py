@@ -99,8 +99,31 @@ _SENSITIVE_WRITE_PREFIXES = (
     "/sbin/",
     "/bin/",
     "/root/.ssh/",
+    "/root/.gnupg/",
+    "/root/.local/bin/",
+    "/root/.config/autostart/",
+    "/root/.config/systemd/",
     "/var/spool/cron/",
+    "/var/spool/anacron/",
+    "/var/spool/at/",
 )
+_SENSITIVE_WRITE_SUBPATHS = (
+    "/.ssh/",
+    "/.gnupg/",
+    "/.config/autostart/",
+    "/.config/systemd/",
+    "/.config/fish/",
+    "/.local/bin/",
+    "/.local/share/applications/",
+    "/.git/hooks/",
+)
+_SENSITIVE_WRITE_BASENAMES = frozenset({
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
+    ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout",
+    ".cshrc", ".tcshrc", ".kshrc", ".shrc",
+    ".pam_environment", ".xinitrc", ".xsession", ".xprofile",
+    ".netrc", "authorized_keys", "crontab",
+})
 
 # Strict read-only command allowlist (fail-closed: anything not matched requires Level 4 approval).
 # Using an allowlist avoids blacklist bypasses such as `find -exec rm`, `xargs rm`,
@@ -320,11 +343,23 @@ def format_approval_summary(tool_name: str, params: dict[str, Any], params_sha25
 
 def classify_write_path(path: str) -> tuple[int, str | None]:
     """Return (required_level, sensitive_reason) for a guest filesystem write (traversal-safe)."""
-    raw = path.replace("\\", "/").strip()
-    norm = posixpath.normpath(raw) if raw.startswith("/") else raw
+    raw = (path or "").replace("\\", "/").strip()
+    if not raw or "\x00" in raw:
+        return 4, "invalid write path"
+    norm = posixpath.normpath(raw) if raw.startswith("/") else posixpath.normpath("/" + raw[2:]) if raw.startswith("~/") else raw
+    low = norm.lower()
     for prefix in _SENSITIVE_WRITE_PREFIXES:
-        if norm.startswith(prefix) or norm == prefix.rstrip("/"):
+        if low.startswith(prefix) or low == prefix.rstrip("/"):
             return 4, f"write to sensitive system path ({prefix})"
+    if not raw.startswith("/") and not raw.startswith("~"):
+        return 4, f"relative write path requires Level 4 approval ({raw})"
+    padded = low if low.endswith("/") else low + "/"
+    for sub in _SENSITIVE_WRITE_SUBPATHS:
+        if sub in padded:
+            return 4, f"write to sensitive user execution/access path ({sub.strip('/')})"
+    base = posixpath.basename(low)
+    if base in _SENSITIVE_WRITE_BASENAMES or base.endswith(".desktop"):
+        return 4, f"write to sensitive executable/persistence file ({base})"
     return 3, None
 
 
@@ -419,9 +454,25 @@ class PermissionManager:
         self,
         state_store: ControlStateStore,
         active_window_fn: Callable[[], dict[str, Any] | None] | None = None,
+        resolve_guest_path_fn: Callable[[str], str] | None = None,
     ) -> None:
         self.state_store = state_store
         self.active_window_fn = active_window_fn
+        self.resolve_guest_path_fn = resolve_guest_path_fn
+
+    def _resolve_and_classify_write(self, path: str) -> tuple[int, str | None]:
+        lvl, reason = classify_write_path(path)
+        if lvl == 4:
+            return lvl, reason
+        if self.resolve_guest_path_fn is not None:
+            try:
+                resolved = str(self.resolve_guest_path_fn(path) or "").strip()
+            except Exception as exc:
+                return 4, f"could not resolve guest path '{path}' ({exc})"
+            if not resolved or not resolved.startswith("/"):
+                return 4, f"guest path resolution returned invalid path for '{path}'"
+            return classify_write_path(resolved)
+        return lvl, reason
 
     def _check_active_window_for_input(self, action_label: str) -> tuple[bool, str | None]:
         if self.active_window_fn is None:
@@ -463,10 +514,10 @@ class PermissionManager:
             required_level, sensitive_reason = classify_command(cmd)
         elif tool_name == "kali_write_file":
             target_path = str(params.get("path", ""))
-            required_level, sensitive_reason = classify_write_path(target_path)
+            required_level, sensitive_reason = self._resolve_and_classify_write(target_path)
         elif tool_name == "kali_copy_to":
             target_path = str(params.get("guest_path", ""))
-            required_level, sensitive_reason = classify_write_path(target_path)
+            required_level, sensitive_reason = self._resolve_and_classify_write(target_path)
         elif tool_name == "kali_type_text":
             txt = str(params.get("text", ""))
             if _has_non_ascii_text(txt):

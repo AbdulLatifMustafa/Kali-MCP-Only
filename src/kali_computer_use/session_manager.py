@@ -110,7 +110,11 @@ class SessionManager:
         self.screenshots = ScreenshotEngine(config, self.vbox)
         self.inputs = InputController(config, self.vbox, self.guest, self.state)
         self.windows = WindowManager(self.guest)
-        self.permissions = PermissionManager(self.state, active_window_fn=self.windows.get_active_window)
+        self.permissions = PermissionManager(
+            self.state,
+            active_window_fn=self.windows.get_active_window,
+            resolve_guest_path_fn=self.ops.resolve_path,
+        )
         self.evidence = EvidenceManager(config.data_path / "evidence")
         self.planner = TaskPlanner(config.data_path / "tasks", self.evidence)
         self.visual = VisualEngine(self.screenshots, self.windows)

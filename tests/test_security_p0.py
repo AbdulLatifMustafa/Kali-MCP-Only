@@ -797,3 +797,49 @@ def test_all_exec_and_traffic_tools_require_nftables_check(tmp_config, session_m
         res = json.loads(_content(asyncio.run(srv.call_tool(tool, args)))[0].text)
         assert res["ok"] is False, f"Expected nftables block for {tool}"
         assert "nftables" in res["error"]["message"].lower(), f"Expected nftables error for {tool}, got {res}"
+
+
+def test_write_file_and_copy_to_escalate_persistence_paths_and_resolve_guest(tmp_path: Path) -> None:
+    store = ControlStateStore(tmp_path / "state.json", default_permission_level=3)
+
+    # Resolver double simulating ~ expansion, relative cwd, and symlinks inside Kali
+    fake_realpaths = {
+        "/tmp/innocent_link": "/home/kcu-agent/.bashrc",
+        "/tmp/ssh_link": "/home/kcu-agent/.ssh/authorized_keys",
+        "relative.sh": "/home/kcu-agent/.local/bin/relative.sh",
+        "~/.bashrc": "/home/kcu-agent/.bashrc",
+        "~/.config/autostart/evil.desktop": "/home/kcu-agent/.config/autostart/evil.desktop",
+        "~/.config/systemd/user/backdoor.service": "/home/kcu-agent/.config/systemd/user/backdoor.service",
+        "~/.ssh/authorized_keys": "/home/kcu-agent/.ssh/authorized_keys",
+        "~/.local/bin/tool": "/home/kcu-agent/.local/bin/tool",
+        "/home/kcu-agent/safe.txt": "/home/kcu-agent/safe.txt",
+        "/tmp/safe.txt": "/tmp/safe.txt",
+    }
+    pm = PermissionManager(store, resolve_guest_path_fn=lambda p: fake_realpaths[p])
+
+    must_be_l4 = [
+        ("kali_write_file", {"path": "~/.bashrc", "content": "x"}),
+        ("kali_write_file", {"path": "/home/kali/.profile", "content": "x"}),
+        ("kali_write_file", {"path": "/home/kali/.zshrc", "content": "x"}),
+        ("kali_write_file", {"path": "~/.config/autostart/evil.desktop", "content": "x"}),
+        ("kali_write_file", {"path": "~/.config/systemd/user/backdoor.service", "content": "x"}),
+        ("kali_write_file", {"path": "~/.ssh/authorized_keys", "content": "x"}),
+        ("kali_write_file", {"path": "~/.local/bin/tool", "content": "x"}),
+        ("kali_write_file", {"path": "/var/spool/cron/crontabs/kali", "content": "x"}),
+        ("kali_write_file", {"path": "/tmp/app.desktop", "content": "x"}),
+        ("kali_write_file", {"path": "/tmp/innocent_link", "content": "x"}),
+        ("kali_copy_to", {"host_path": "a.bin", "guest_path": "/tmp/ssh_link"}),
+        ("kali_write_file", {"path": "relative.sh", "content": "x"}),
+    ]
+    for tool, params in must_be_l4:
+        dec = pm.evaluate(tool, params)
+        assert dec.allowed is False and dec.required_level == 4, f"Expected L4 for {tool} {params}, got {dec}"
+
+    # If guest path resolution fails -> fail closed to Level 4
+    pm_err = PermissionManager(store, resolve_guest_path_fn=lambda p: (_ for _ in ()).throw(RuntimeError("guest down")))
+    dec_err = pm_err.evaluate("kali_write_file", {"path": "/tmp/safe.txt", "content": "ok"})
+    assert dec_err.allowed is False and dec_err.required_level == 4
+
+    # Normal non-executable file under /home or /tmp stays Level 3
+    assert pm.evaluate("kali_write_file", {"path": "/home/kcu-agent/safe.txt", "content": "ok"}).allowed is True
+    assert pm.evaluate("kali_copy_to", {"host_path": "a.bin", "guest_path": "/tmp/safe.txt"}).allowed is True
