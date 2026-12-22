@@ -79,8 +79,12 @@ def test_verify_specific_header_cookie_no_retest_poisoning_and_honest_calibratio
             repro_command="curl -sI http://127.0.0.1:8080/",
             details={"header": "x-powered-by"},
         )
-        # Pre-verification confidence is 0.35 (stored before replay!)
+        # Pre-verification confidence is 0.42 and healthy 200 baseline exists
         db.update_finding_state(fid, status="OBSERVED", confidence_score=0.42, breakdown=["prior"])
+        db.upsert_baseline_stat(
+            tid, "/", sample_count=3, median_ms=10.0, mad_ms=1.0, mean_ms=10.0, stddev_ms=1.0,
+            status_mode=200, norm_body_sha256="abc",
+        )
 
         # After fix: Server header remains, but X-Powered-By is GONE!
         fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(

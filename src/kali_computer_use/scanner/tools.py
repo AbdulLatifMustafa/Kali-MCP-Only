@@ -143,8 +143,13 @@ class RobotsScanner(BaseToolScanner):
                 "robots_txt", f"curl -s {ctx.base_url}/robots.txt", {"paths": rb["interesting_paths"]},
             )
             for path in rb["interesting_paths"][:3]:
-                ap, _, _ = ctx.curl_fetch(f"{ctx.base_url}{path}")
+                ap, _, el_ap = ctx.curl_fetch(f"{ctx.base_url}{path}")
                 if ap["status_code"] == 200 and not detect_soft_404(ctx.random_404_samples, ap):
+                    ctx.db.upsert_baseline_stat(
+                        ctx.target_id, path, sample_count=1, median_ms=round(el_ap, 2),
+                        mad_ms=0.0, mean_ms=round(el_ap, 2), stddev_ms=0.0,
+                        status_mode=ap["status_code"], norm_body_sha256=ap["normalized_body_sha256"],
+                    )
                     ctx.register_finding(
                         "admin_unauthenticated_access", path,
                         f"Unauthenticated HTTP 200 on sensitive path {path}",

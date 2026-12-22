@@ -476,25 +476,26 @@ class SecurityPipeline:
                 status_triple=triple,
             )
 
-        if is_retest:
-            orig_status = self._original_baseline_status(finding["target_id"], parsed_url.path or "/")
-            if orig_status is None and (parsed_url.path or "/") != "/":
-                orig_status = self._original_baseline_status(finding["target_id"], "/")
-            if (
-                orig_status is not None
-                and not self._is_unhealthy_http_status(orig_status)
-                and (probe_p["status_code"] // 100) != (orig_status // 100)
-            ):
-                return self._inconclusive_result(
-                    finding,
-                    pre_conf=pre_conf,
-                    reason="response_not_comparable",
-                    notes=f"retest status {probe_p['status_code']} not comparable to original baseline {orig_status}",
-                    base_digest=base_p["normalized_body_sha256"],
-                    probe_digest=probe_p["normalized_body_sha256"],
-                    ctrl_digest=ctrl_p["normalized_body_sha256"],
-                    status_triple=triple,
-                )
+        probe_path = parsed_url.path or "/"
+        original = self._original_baseline_status(finding["target_id"], probe_path)
+        if original is None and probe_path != "/":
+            original = self._original_baseline_status(finding["target_id"], "/")
+        current = (probe_p["status_code"], base_p["status_code"])
+        if (
+            original is None
+            or self._is_unhealthy_http_status(original)
+            or any(s // 100 != original // 100 for s in current)
+        ):
+            return self._inconclusive_result(
+                finding,
+                pre_conf=pre_conf,
+                reason="no comparable baseline",
+                notes=f"original={original}, current={current}",
+                base_digest=base_p["normalized_body_sha256"],
+                probe_digest=probe_p["normalized_body_sha256"],
+                ctrl_digest=ctrl_p["normalized_body_sha256"],
+                status_triple=triple,
+            )
 
         deterministic_proof = False
         repro_ok = False

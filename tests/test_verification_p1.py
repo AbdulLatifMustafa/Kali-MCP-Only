@@ -128,6 +128,10 @@ def test_evidence_gate_requires_real_request_and_valid_hash_chain(tmp_path: Path
             repro_command="curl -sSi http://127.0.0.1:8080/",
             details={"header": "x-powered-by"},
         )
+        db.upsert_baseline_stat(
+            tid, "/", sample_count=3, median_ms=10.0, mad_ms=1.0, mean_ms=10.0, stddev_ms=1.0,
+            status_mode=200, norm_body_sha256="abc",
+        )
 
         # 1. No real outgoing request captured (empty stderr from curl -v) -> CANNOT be VERIFIED!
         fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
@@ -249,5 +253,72 @@ def test_verify_and_retest_inconclusive_on_429_5xx_or_bad_control_or_non_compara
         ret_waf = pipe.retest_finding(fid_cookie)
         assert ret_waf["status"] == "INCONCLUSIVE" and ret_waf["fixed"] is False
         assert db.get_finding(fid_cookie)["status"] == "VERIFIED"
+    finally:
+        db.close()
+
+
+def test_verify_and_retest_require_comparable_baseline_and_block_403(tmp_path: Path, fake_guest) -> None:
+    db = SecurityDB(tmp_path / "sec.db")
+    sg = _make_scope(tmp_path)
+    pipe = SecurityPipeline(fake_guest, db, sg, tmp_path / "poc")
+
+    verbose_err = "> GET / HTTP/1.1\r\n> Host: 127.0.0.1:8080\r\n> \r\n"
+    try:
+        eid = db.ensure_engagement("e1")
+        tid = db.upsert_target(eid, "http://127.0.0.1:8080", "127.0.0.1", 8080)
+        fid_cookie, _ = db.upsert_finding(
+            target_id=tid, fingerprint_key="fp_ck403", category="cookie_missing_flags",
+            title="Cookie 'SID' missing flags", severity="MEDIUM", source_tool="curl",
+            repro_command="curl -sSi http://127.0.0.1:8080/",
+            details={"name": "SID"},
+        )
+        fid_hdr, _ = db.upsert_finding(
+            target_id=tid, fingerprint_key="fp_hdr403", category="missing_security_headers",
+            title="Missing security headers", severity="LOW", source_tool="curl",
+            repro_command="curl -sSi http://127.0.0.1:8080/",
+            details={"missing": ["content-security-policy"]},
+        )
+        db.update_finding_state(fid_cookie, status="OBSERVED", confidence_score=0.5, breakdown=["prior"])
+        db.update_finding_state(fid_hdr, status="OBSERVED", confidence_score=0.5, breakdown=["prior"])
+
+        # 1. No stored baseline at all -> both verify and retest MUST return INCONCLUSIVE even on 403 or 200
+        fake_guest.run_shell = lambda cmd, **kw: GuestExecResult(
+            0, "HTTP/1.1 403 Forbidden\r\n\r\nwaf block", verbose_err
+        )
+        for fid in (fid_cookie, fid_hdr):
+            ver_nb = pipe.verify_finding(fid)
+            assert ver_nb["status"] == "INCONCLUSIVE"
+            assert ver_nb["reason"] == "no comparable baseline"
+            assert db.get_finding(fid)["status"] == "OBSERVED"
+            ret_nb = pipe.retest_finding(fid)
+            assert ret_nb["status"] == "INCONCLUSIVE" and ret_nb["fixed"] is False
+            assert db.get_finding(fid)["status"] == "OBSERVED"
+
+        # 2. With healthy 200 baseline, a 403 WAF response on verify or retest MUST be INCONCLUSIVE
+        db.upsert_baseline_stat(
+            tid, "/", sample_count=3, median_ms=10.0, mad_ms=1.0, mean_ms=10.0, stddev_ms=1.0,
+            status_mode=200, norm_body_sha256="abc",
+        )
+        for fid in (fid_cookie, fid_hdr):
+            ver_403 = pipe.verify_finding(fid)
+            assert ver_403["status"] == "INCONCLUSIVE", f"403 verify returned {ver_403['status']} for {fid}"
+            assert db.get_finding(fid)["status"] == "OBSERVED"
+            ret_403 = pipe.retest_finding(fid)
+            assert ret_403["status"] == "INCONCLUSIVE" and ret_403["fixed"] is False
+            assert db.get_finding(fid)["status"] == "OBSERVED"
+
+        # 3. Healthy probe (200) but baseline fetch returns 403 -> INCONCLUSIVE
+        def baseline_403(cmd: str, **kw):
+            if "kcu_ctrl_" in cmd:
+                return GuestExecResult(0, "HTTP/1.1 404 Not Found\r\n\r\nnf", verbose_err)
+            if not baseline_403.seen_probe:
+                baseline_403.seen_probe = True
+                return GuestExecResult(0, "HTTP/1.1 200 OK\r\nSet-Cookie: SID=1; path=/\r\n\r\nok", verbose_err)
+            return GuestExecResult(0, "HTTP/1.1 403 Forbidden\r\n\r\nwaf", verbose_err)
+
+        baseline_403.seen_probe = False
+        fake_guest.run_shell = baseline_403
+        assert pipe.verify_finding(fid_cookie)["status"] == "INCONCLUSIVE"
+        assert db.get_finding(fid_cookie)["status"] == "OBSERVED"
     finally:
         db.close()
