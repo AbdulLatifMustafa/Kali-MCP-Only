@@ -25,6 +25,7 @@ from .permissions import PermissionDeniedError, PermissionManager
 from .scanner.pipeline import SecurityPipeline
 from .screenshot_engine import ScreenshotEngine
 from .security.scope_guard import ScopeGuard
+from .security.tool_matrix import NFTABLES_REQUIRED_TOOLS
 from .state import (
     AutomationPausedError,
     ControlStateStore,
@@ -260,16 +261,9 @@ class SessionManager:
             _emit_stderr_event(tool_name, decision.required_level, "blocked", dur, error=decision.reason)
             raise PermissionDeniedError(decision)
 
-        # Enforce guest nftables egress boundary BEFORE any command/scan runs
+        # Verify root-managed guest nftables egress boundary BEFORE any exec/traffic/input tool runs
         # (regex pre-filter above is defense-in-depth only; nftables in guest is the boundary)
-        if self.scope.enabled and tool_name in (
-            "kali_execute_command",
-            "kali_run_batch",
-            "kali_parsed_scan",
-            "kali_verify_finding",
-            "kali_retest_finding",
-            "kali_team_run",
-        ):
+        if self.scope.enabled and tool_name in NFTABLES_REQUIRED_TOOLS:
             nft_ok, nft_msg = self.scope.ensure_guest_nftables(self.guest)
             if not nft_ok:
                 dur = (time.perf_counter() - t0) * 1000.0

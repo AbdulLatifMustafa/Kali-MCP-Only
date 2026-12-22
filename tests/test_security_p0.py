@@ -746,3 +746,54 @@ def test_default_permission_level_is_1_and_indirect_exec_hotkeys_require_level4(
 
     # Benign shortcut (ctrl+l) alone on Firefox stays Level 2
     assert pm.evaluate("kali_hotkey", {"keys": ["ctrl", "l"]}).allowed is True
+
+
+def test_all_exec_and_traffic_tools_require_nftables_check(tmp_config, session_mgr, fake_guest) -> None:
+    from kali_computer_use.guest_bridge import GuestExecResult
+    from kali_computer_use.security.scope_guard import ScopeGuard
+    from kali_computer_use.security.tool_matrix import NFTABLES_REQUIRED_TOOLS
+
+    session_mgr.state.set_permission_level(3)
+    session_mgr.permissions.active_window_fn = lambda: {"window_id": "5100", "title": "Mozilla Firefox", "process": "firefox-esr"}
+    sp = tmp_config.data_path / "scope.json"
+    sp.write_text(json.dumps({
+        "enabled": True,
+        "allowed_cidrs": ["127.0.0.1/32"],
+        "allowed_domains": ["localhost"],
+        "allowed_ports": [80, 8080],
+    }), encoding="utf-8")
+    session_mgr.scope = ScopeGuard(sp)
+
+    orig_run = fake_guest.run_shell
+
+    def fail_nft(cmd: str, **kw):
+        if "nft list table inet kcu_scope" in cmd:
+            return GuestExecResult(1, "", "Error: No such file or directory")
+        return orig_run(cmd, **kw)
+
+    fake_guest.run_shell = fail_nft
+    srv, _ = build_server(tmp_config, session_manager=session_mgr)
+
+    sample_args: dict[str, dict] = {
+        "kali_open_application": {"application": "firefox-esr"},
+        "kali_type_text": {"text": "hello", "press_enter": False},
+        "kali_press_key": {"key": "enter"},
+        "kali_hotkey": {"keys": ["ctrl", "l"]},
+        "kali_mouse_click": {"x": 10, "y": 10, "button": "left"},
+        "kali_mouse_double_click": {"x": 10, "y": 10, "button": "left"},
+        "kali_mouse_drag": {"start_x": 10, "start_y": 10, "end_x": 20, "end_y": 20, "button": "left"},
+        "kali_record_screen": {"action": "status"},
+        "kali_diagnose_and_recover": {"error_text": "timeout", "attempt_recovery": False},
+        "kali_execute_command": {"command": "whoami"},
+        "kali_run_batch": {"steps": [{"type": "command", "command": "whoami"}]},
+        "kali_parsed_scan": {"target_url": "http://127.0.0.1:8080"},
+        "kali_verify_finding": {"finding_id": "fnd_nonexistent"},
+        "kali_retest_finding": {"finding_id": "fnd_nonexistent"},
+        "kali_team_run": {"goal": "check"},
+    }
+    assert set(sample_args.keys()) == set(NFTABLES_REQUIRED_TOOLS)
+
+    for tool, args in sample_args.items():
+        res = json.loads(_content(asyncio.run(srv.call_tool(tool, args)))[0].text)
+        assert res["ok"] is False, f"Expected nftables block for {tool}"
+        assert "nftables" in res["error"]["message"].lower(), f"Expected nftables error for {tool}, got {res}"
