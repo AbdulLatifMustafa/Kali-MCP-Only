@@ -13,13 +13,15 @@ from __future__ import annotations
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..reporting.report_builder import build_report
-from ..scanner.pipeline import SecurityPipeline
 from ..security.scope_guard import ScopeGuard
 from ..storage.security_db import SecurityDB
 from .tool_advisor import ToolAdvisor
+
+if TYPE_CHECKING:
+    from ..scanner.pipeline import SecurityPipeline
 
 
 class EngineeringTeamEngine:
