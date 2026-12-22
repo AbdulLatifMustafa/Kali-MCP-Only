@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -70,8 +71,8 @@ class ScreenshotEngine:
                 tmp = self.config.last_screenshot_file.with_suffix(".tmp.png")
                 tmp.write_bytes(raw_png)
                 tmp.replace(self.config.last_screenshot_file)
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.getLogger(__name__).debug("Failed to persist latest screenshot: %s", exc)
 
         applied_region: tuple[int, int, int, int] | None = None
         if region is not None:

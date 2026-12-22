@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -35,8 +36,8 @@ def parse_nikto_output(raw: str) -> dict[str, Any]:
                 "item_count": len(items),
                 "items": items,
             }
-        except (json.JSONDecodeError, ValueError):
-            pass
+        except (json.JSONDecodeError, ValueError) as exc:
+            logging.getLogger(__name__).debug("nikto JSON parse fallback to text: %s", exc)
 
     items: list[dict[str, Any]] = []
     host = ""

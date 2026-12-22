@@ -8,6 +8,7 @@ and Headless mode without touching Windows input devices or stealing focus.
 from __future__ import annotations
 
 import gc
+import logging
 import subprocess
 import tempfile
 import threading
@@ -225,8 +226,8 @@ class VirtualBoxAdapter:
             try:
                 if getattr(self._session, "State", 0) == 2:  # Locked
                     self._session.UnlockMachine()
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("UnlockMachine failed: %s", exc)
         self._console = None
         self._session = None
         self._machine = None
@@ -246,8 +247,8 @@ class VirtualBoxAdapter:
                 state = int(self._machine.State)
                 if state == 6:  # running
                     return self._console
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Existing COM console check failed: %s", exc)
             self._release_session_unlocked()
 
         machine = self._find_machine_unlocked()
@@ -300,8 +301,8 @@ class VirtualBoxAdapter:
 
         try:
             self._run_on_com(_op, timeout=5.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("disconnect failed: %s", exc)
 
     def _build_vm_info_unlocked(self) -> VMInfo:
         m = self._machine if self._machine is not None else self._find_machine_unlocked()
@@ -312,15 +313,15 @@ class VirtualBoxAdapter:
         ga_version = ""
         try:
             sess_name = str(m.SessionName or "")
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Reading SessionName failed: %s", exc)
         if self._console is not None and state_code == 6:
             try:
                 guest = self._console.Guest
                 ga_run_level = int(guest.AdditionsRunLevel)
                 ga_version = str(guest.AdditionsVersion or "")
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Reading Guest Additions info failed: %s", exc)
         return VMInfo(
             name=str(m.Name),
             uuid=str(m.Id),
@@ -424,8 +425,8 @@ class VirtualBoxAdapter:
         finally:
             try:
                 tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.getLogger(__name__).debug("Failed removing temp screenshot %s: %s", tmp_path, exc)
 
     def put_mouse_event_absolute(
         self,
@@ -482,8 +483,8 @@ class VirtualBoxAdapter:
 
         try:
             self._run_on_com(_op, timeout=3.0)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("release_all_keys failed: %s", exc)
 
     def get_gui_window_state(self) -> dict[str, Any]:
         """Inspect the VirtualBox Qt host window for this VM only (read-only Win32 EnumWindows)."""
@@ -605,13 +606,13 @@ class VirtualBoxAdapter:
                 if self._com_initialized and self._pythoncom is not None:
                     try:
                         self._pythoncom.CoUninitialize()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.getLogger(__name__).debug("CoUninitialize failed: %s", exc)
                     self._com_initialized = False
 
             try:
                 self._executor.submit(_cleanup).result(timeout=5.0)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("COM cleanup timed out/failed: %s", exc)
             self._closed = True
             self._executor.shutdown(wait=False)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,8 +42,8 @@ def ensure_ed25519_keypair(keys_dir: str | Path) -> tuple[Path, Path]:
         pub_p.write_bytes(pub_bytes)
         try:
             os.chmod(priv_p, 0o600)
-        except OSError:
-            pass
+        except OSError as exc:
+            logging.getLogger(__name__).debug("chmod 0o600 failed on %s: %s", priv_p, exc)
     return priv_p, pub_p
 
 

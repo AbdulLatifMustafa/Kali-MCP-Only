@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -71,8 +72,8 @@ def _emit_stderr_event(tool_name: str, level: int, status: str, duration_ms: flo
         tag = "OK" if status == "ok" else status.upper()
         detail = f" | {error}" if error else (f" | {preview}" if preview else "")
         print(f"[{ts}] [{tag}] L{level} {tool_name} ({duration_ms:.1f}ms){detail[:220]}", file=sys.stderr, flush=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Failed emitting stderr event: %s", exc)
 
 
 class SessionManager:
@@ -382,8 +383,8 @@ class SessionManager:
         ctrl = self.state.trigger_emergency_stop(reason=reason, triggered_by=triggered_by)
         try:
             self.vbox.release_all_keys()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Failed releasing VM keys during E-Stop: %s", exc)
         self.audit.log(
             tool_name="kali_emergency_stop",
             target_vm=self._target_vm,
@@ -418,6 +419,6 @@ class SessionManager:
     def close(self) -> None:
         try:
             self.security_db.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Failed closing security_db: %s", exc)
         self.vbox.close()

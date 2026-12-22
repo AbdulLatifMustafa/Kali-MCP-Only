@@ -17,20 +17,18 @@ from ..intelligence.confidence import compute_confidence_score
 from ..intelligence.drift import compute_drift
 from ..intelligence.remediation import check_outdated_versions, generate_defense_bundle, get_rule_metadata
 from ..parsers.curl_parser import parse_curl_response
-from ..parsers.nikto_parser import parse_nikto_output
 from ..parsers.nmap_parser import parse_nmap_output
 from ..parsers.robots_parser import parse_robots_txt
-from ..parsers.whatweb_parser import parse_whatweb_output
 from ..security.scope_guard import ScopeGuard
 from ..storage.security_db import SecurityDB
 from ..verification.calibration import apply_temperature
 from ..verification.proof_engine import (
-    compute_timing_stats,
     detect_soft_404,
     differential_verify,
     evaluate_evidence_gate,
     transition_state,
 )
+from .tools import SCANNER_REGISTRY, ScanContext
 
 
 def _fp(target_url: str, category: str, detail_key: str) -> str:
@@ -135,140 +133,23 @@ class SecurityPipeline:
                 finding_ids.append(fid)
             return fid
 
-        # 1. Nmap
-        if "nmap" in selected:
-            r_nm = self.guest.run_shell(f"nmap -sV -p {port} --open -oX - {shlex.quote(host)}", timeout_sec=35.0)
-            nm = parse_nmap_output(r_nm.stdout)
-            self.db.record_observation(tid, run_id, "nmap", nm, r_nm.stdout, tool_version=nm.get("scanner_version", ""))
-            tool_summaries["nmap"] = {"open_ports_total": nm["open_ports_total"], "hosts": nm["hosts"]}
-            for h in nm["hosts"]:
-                for p in h["ports"]:
-                    if p["state"] == "open":
-                        banner = f"{p['product']} {p['version']}".strip()
-                        for adv in check_outdated_versions(banner):
-                            details_nm = {**adv, "host": host, "port": int(p["port"])}
-                            _register(
-                                "outdated_software",
-                                f"{adv['product']}_{adv['detected_version']}",
-                                f"Outdated {adv['product']} ({adv['detected_version']} < {adv['recommended_min']})",
-                                "nmap",
-                                f"nmap -sV -p {int(p['port'])} --open {host}",
-                                details_nm,
-                            )
-
-        # 2. Curl (main response + baseline timing + random soft-404 probe)
-        random_404_samples: list[dict[str, Any]] = []
-        if "curl" in selected:
-            curl_p, raw_c, elapsed_c = self._curl_fetch(f"{base_url}/")
-            self.db.record_observation(tid, run_id, "curl", curl_p, raw_c)
-            tool_summaries["curl"] = {
-                "status_code": curl_p["status_code"],
-                "missing_security_headers": curl_p["missing_security_headers"],
-                "insecure_cookies": curl_p["insecure_cookies"],
-                "exposed_tech_headers": curl_p["exposed_tech_headers"],
-                "body_entropy": curl_p["body_entropy"],
-            }
-
-            # Store timing baseline (3 quick samples)
-            t_samples = [elapsed_c]
-            for _ in range(2):
-                _, _, el = self._curl_fetch(f"{base_url}/")
-                t_samples.append(el)
-            ts = compute_timing_stats(t_samples)
-            self.db.upsert_baseline_stat(
-                tid, "/", sample_count=ts["count"], median_ms=ts["median_ms"],
-                mad_ms=ts["mad_ms"], mean_ms=ts["mean_ms"], stddev_ms=ts["stddev_ms"],
-                status_mode=curl_p["status_code"], norm_body_sha256=curl_p["normalized_body_sha256"],
-            )
-
-            # Soft-404 random probes
-            for _ in range(2):
-                rnd_p, _, _ = self._curl_fetch(f"{base_url}/kcu_nonexistent_{uuid.uuid4().hex[:8]}")
-                random_404_samples.append(rnd_p)
-
-            # Register deterministic findings from HTTP response
-            for ck in curl_p["insecure_cookies"]:
-                _register(
-                    "cookie_missing_flags", ck["name"],
-                    f"Cookie '{ck['name']}' missing HttpOnly/Secure/SameSite flags",
-                    "curl", f"curl -sSi {base_url}/", ck,
-                )
-            if curl_p["missing_security_headers"]:
-                _register(
-                    "missing_security_headers", ",".join(sorted(curl_p["missing_security_headers"])),
-                    f"Missing {len(curl_p['missing_security_headers'])} HTTP security headers",
-                    "curl", f"curl -sSi {base_url}/", {"missing": curl_p["missing_security_headers"]},
-                )
-            for hk, vals in curl_p["exposed_tech_headers"].items():
-                val_str = "; ".join(vals)
-                _register(
-                    "version_disclosure", hk,
-                    f"Technology header exposed: {hk}: {val_str}",
-                    "curl", f"curl -sI {base_url}/", {"header": hk, "values": vals},
-                )
-                for adv in check_outdated_versions(val_str):
-                    _register(
-                        "outdated_software",
-                        f"{adv['product']}_{adv['detected_version']}",
-                        f"Outdated {adv['product']} ({adv['detected_version']} < {adv['recommended_min']})",
-                        "curl", f"curl -sI {base_url}/", adv,
-                    )
-
-        # 3. Robots.txt + check whether listed admin paths are soft-404 / 200 / 403
-        if "robots" in selected:
-            r_rb = self.guest.run_shell(f"curl -s --max-time 8 {shlex.quote(base_url + '/robots.txt')}", timeout_sec=12.0)
-            rb = parse_robots_txt(r_rb.stdout)
-            self.db.record_observation(tid, run_id, "robots_txt", rb, r_rb.stdout)
-            tool_summaries["robots_txt"] = rb
-            if rb["interesting_paths"]:
-                _register(
-                    "robots_sensitive_paths", ",".join(sorted(rb["interesting_paths"])),
-                    f"Sensitive paths disclosed in robots.txt: {', '.join(rb['interesting_paths'][:5])}",
-                    "robots_txt", f"curl -s {base_url}/robots.txt", {"paths": rb["interesting_paths"]},
-                )
-                for path in rb["interesting_paths"][:3]:
-                    ap, _, _ = self._curl_fetch(f"{base_url}{path}")
-                    if ap["status_code"] == 200 and not detect_soft_404(random_404_samples, ap):
-                        _register(
-                            "admin_unauthenticated_access", path,
-                            f"Unauthenticated HTTP 200 on sensitive path {path}",
-                            "curl", f"curl -sSi {base_url}{path}", {"path": path, "status": 200},
-                        )
-
-        # 4. WhatWeb
-        if "whatweb" in selected:
-            r_ww = self.guest.run_shell(f"whatweb --log-json=- --color=never {shlex.quote(base_url + '/')}", timeout_sec=25.0)
-            ww = parse_whatweb_output(r_ww.stdout)
-            self.db.record_observation(tid, run_id, "whatweb", ww, r_ww.stdout)
-            tool_summaries["whatweb"] = {"http_status": ww["http_status"], "tech_count": len(ww["technologies"]), "technologies": ww["technologies"]}
-            for tech in ww["technologies"]:
-                label = f"{tech['name']} {tech['version']}".strip()
-                if tech["name"].lower() in ("httpserver", "x-powered-by"):
-                    _register("version_disclosure", tech["name"].lower() if tech["name"].lower() == "x-powered-by" else "server",
-                              f"Technology header exposed: {tech['name']}", "whatweb", f"whatweb {base_url}/", tech)
-                for adv in check_outdated_versions(label):
-                    _register("outdated_software", f"{adv['product']}_{adv['detected_version']}",
-                              f"Outdated {adv['product']} ({adv['detected_version']} < {adv['recommended_min']})",
-                              "whatweb", f"whatweb {base_url}/", adv)
-
-        # 5. Nikto
-        if "nikto" in selected:
-            mt = max(4, min(int(nikto_maxtime), 60))
-            r_nk = self.guest.run_shell(f"nikto -h {shlex.quote(base_url)} -maxtime {mt}", timeout_sec=mt + 25.0)
-            nk = parse_nikto_output(r_nk.stdout)
-            self.db.record_observation(tid, run_id, "nikto", nk, r_nk.stdout)
-            tool_summaries["nikto"] = {"item_count": nk["item_count"], "items": nk["items"][:12]}
-            for item in nk["items"]:
-                msg_low = item["message"].lower()
-                if "httponly" in msg_low:
-                    for f in self.db.list_findings(target_id=tid):
-                        if f["category"] == "cookie_missing_flags":
-                            _register("cookie_missing_flags", f["title"].split("'")[1] if "'" in f["title"] else "cookie", f["title"], "nikto", f"nikto -h {base_url} -maxtime {mt}", item)
-                elif "appears to be outdated" in msg_low:
-                    for adv in check_outdated_versions(item["message"]):
-                        _register("outdated_software", f"{adv['product']}_{adv['detected_version']}",
-                                  f"Outdated {adv['product']} ({adv['detected_version']} < {adv['recommended_min']})",
-                                  "nikto", f"nikto -h {base_url} -maxtime {mt}", adv)
+        ctx = ScanContext(
+            guest=self.guest,
+            db=self.db,
+            target_id=tid,
+            run_id=run_id,
+            base_url=base_url,
+            host=host,
+            port=port,
+            nikto_maxtime=nikto_maxtime,
+            register_finding=_register,
+            curl_fetch=self._curl_fetch,
+        )
+        for tool_key in selected:
+            scanner = SCANNER_REGISTRY.get(tool_key)
+            if scanner is not None:
+                out_key = scanner.tool_name if tool_key == "robots" else tool_key
+                tool_summaries[out_key] = scanner.run(ctx)
 
         # 6. Compute confidence, attack graph & risk scores (Zero-LLM!)
         all_findings = self.db.list_findings(target_id=tid)

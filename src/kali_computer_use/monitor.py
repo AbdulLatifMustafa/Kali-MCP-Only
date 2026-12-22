@@ -7,6 +7,7 @@ approval tokens, and durations in real time, with single-key interactive control
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import sys
@@ -43,8 +44,8 @@ def _enable_windows_ansi() -> None:
         mode = ctypes.c_uint32()
         if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
             kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Failed enabling Windows ANSI mode: %s", exc)
 
 
 def _fmt_time(iso_ts: str) -> str:
@@ -140,10 +141,10 @@ def _read_tail_lines(path: Path, count: int) -> list[dict[str, Any]]:
                 continue
             try:
                 out.append(json.loads(raw))
-            except json.JSONDecodeError:
-                pass
-    except OSError:
-        pass
+            except json.JSONDecodeError as exc:
+                logging.getLogger(__name__).debug("Skipping invalid JSON line in %s: %s", path, exc)
+    except OSError as exc:
+        logging.getLogger(__name__).debug("Failed reading tail of %s: %s", path, exc)
     return out
 
 

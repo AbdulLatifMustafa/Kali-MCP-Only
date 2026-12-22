@@ -71,3 +71,23 @@ def test_version_and_tool_count_metadata_consistent() -> None:
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert f"{len(TOOL_LEVELS)} tools" in readme
     assert "58" in re.search(r"MCP%20Tools-(\d+)", readme).group(1)
+
+
+def test_scanner_has_one_class_per_tool_and_no_silent_except_pass() -> None:
+    import ast
+
+    from kali_computer_use.scanner import tools as scanner_tools
+
+    for cls_name in ("BaseToolScanner", "NmapScanner", "CurlScanner", "RobotsScanner", "WhatWebScanner", "NiktoScanner"):
+        assert hasattr(scanner_tools, cls_name), f"Missing scanner class: {cls_name}"
+    assert set(scanner_tools.SCANNER_REGISTRY.keys()) == {"nmap", "curl", "robots", "whatweb", "nikto"}
+
+    src_root = Path(__file__).resolve().parent.parent / "src" / "kali_computer_use"
+    silent: list[str] = []
+    for p in sorted(src_root.rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"), str(p))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ExceptHandler):
+                if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    silent.append(f"{p.relative_to(src_root)}:{node.lineno}")
+    assert not silent, f"Found silent except: pass blocks: {silent}"

@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
@@ -253,7 +254,8 @@ class ScopeGuard:
                 raw = base64.b64decode(pad, validate=True).decode("utf-8", errors="ignore")
                 if raw and any(ch in raw for ch in (".", ":")):
                     candidates.append(raw)
-            except Exception:
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Skipping invalid base64 candidate: %s", exc)
                 continue
         return candidates
 
@@ -311,8 +313,8 @@ class ScopeGuard:
                     ipaddress.ip_address(host_only.split("%", 1)[0])
                     found.append(host_only.split("%", 1)[0])
                     continue
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Candidate '%s' is not an IP literal: %s", host_only, exc)
                 host_no_port = host_only.rsplit(":", 1)[0] if ":" in host_only and host_only.rsplit(":", 1)[1].isdigit() else host_only
                 if host_no_port.lower() == "localhost" or _HOSTNAME_RE.fullmatch(host_no_port):
                     found.append(host_only if ":" in host_only and host_only.rsplit(":", 1)[1].isdigit() else host_no_port)
@@ -339,48 +341,48 @@ class ScopeGuard:
                 try:
                     ipaddress.ip_address(ip_s)
                     _add(ip_s)
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid IPv4 candidate '%s': %s", ip_s, exc)
             # Bracketed IPv6 (e.g. [::1]:8080 or [2001:db8::1])
             for m_v6 in _IPV6_BRACKET_RE.finditer(stripped):
                 raw_v6 = m_v6.group(1).split("%", 1)[0]
                 try:
                     ipaddress.IPv6Address(raw_v6)
                     _add(m_v6.group(0))
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid bracketed IPv6 '%s': %s", raw_v6, exc)
             # Bare IPv6 (e.g. 2001:db8::1 or ::1)
             no_brackets = _IPV6_BRACKET_RE.sub(" ", stripped)
             for cand_v6 in _IPV6_CANDIDATE_RE.findall(no_brackets):
                 try:
                     ipaddress.IPv6Address(cand_v6)
                     _add(cand_v6)
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid IPv6 candidate '%s': %s", cand_v6, exc)
             # Hex IPv4 (e.g. 0x08080808 -> 8.8.8.8)
             for hx in _HEX_IP_RE.findall(stripped):
                 try:
                     val = int(hx, 16)
                     if 0 <= val <= 0xFFFFFFFF:
                         _add(str(ipaddress.IPv4Address(val)))
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid hex IPv4 '%s': %s", hx, exc)
             # Decimal integer IPv4 (e.g. 134744072 -> 8.8.8.8)
             for num_s in _INT_IP_RE.findall(stripped):
                 try:
                     val = int(num_s)
                     if 16777216 <= val <= 0xFFFFFFFF:
                         _add(str(ipaddress.IPv4Address(val)))
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid integer IPv4 '%s': %s", num_s, exc)
             # Octal IPv4 (e.g. 010.010.010.010 -> 8.8.8.8)
             for oc in _OCTAL_IP_RE.findall(stripped):
                 try:
                     octets = [int(p, 8) for p in oc.split(".")]
                     if all(0 <= o <= 255 for o in octets):
                         _add(".".join(str(o) for o in octets))
-                except ValueError:
-                    pass
+                except ValueError as exc:
+                    logging.getLogger(__name__).debug("Skipping invalid octal IPv4 '%s': %s", oc, exc)
             # Bare hostnames / user@host / @nameserver positional args
             for h in ScopeGuard._extract_positional_host_candidates(text):
                 _add(h)

@@ -230,8 +230,8 @@ class GuestBridge:
         if m_rc:
             try:
                 true_rc = int(m_rc.group(1))
-            except ValueError:
-                pass
+            except ValueError as exc:
+                logging.getLogger(__name__).debug("Failed parsing guest return code marker: %s", exc)
             cleaned_stderr = cleaned_stderr[: m_rc.start()] + cleaned_stderr[m_rc.end() :]
         return GuestExecResult(
             returncode=true_rc,

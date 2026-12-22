@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -135,8 +136,8 @@ class ControlStateStore:
                         fh.seek(0)
                         try:
                             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            logging.getLogger(__name__).debug("State lock unlock failed: %s", exc)
                 else:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
                     try:

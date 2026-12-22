@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -36,8 +37,8 @@ def parse_whatweb_output(raw: str) -> dict[str, Any]:
                     "http_status": r.get("http_status", 0),
                     "technologies": techs,
                 }
-        except json.JSONDecodeError:
-            pass
+        except json.JSONDecodeError as exc:
+            logging.getLogger(__name__).debug("whatweb JSON parse fallback to text: %s", exc)
 
     # Plain-text fallback
     m_url = re.match(r"(\S+)\s+\[(\d+)[^\]]*\]\s*(.*)", text)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -100,8 +101,8 @@ class WorkflowToolset(BaseToolRegistrar):
                 tdata = None
                 try:
                     tdata = mgr.planner.get_task(task_id).model_dump()
-                except FileNotFoundError:
-                    pass
+                except FileNotFoundError as exc:
+                    logging.getLogger(__name__).debug("Task record not found for evidence summary %s: %s", task_id, exc)
                 return mgr.evidence.generate_summary(task_id, task_data=tdata)
 
             return self.guarded_call("kali_evidence_summary", {"task_id": task_id}, _op)

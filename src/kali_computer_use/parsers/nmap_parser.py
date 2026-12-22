@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -15,8 +16,8 @@ def parse_nmap_output(raw: str) -> dict[str, Any]:
     if "<nmaprun" in text:
         try:
             return _parse_xml(text)
-        except ET.ParseError:
-            pass
+        except ET.ParseError as exc:
+            logging.getLogger(__name__).debug("nmap XML parse fallback to text: %s", exc)
     return _parse_text(text)
 
 

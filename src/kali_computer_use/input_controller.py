@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Literal
 
@@ -124,8 +125,8 @@ class InputController:
             # Always release mouse button even if interrupted by Emergency Stop
             try:
                 self.vbox.put_mouse_event_absolute(ex, ey, 0, 0, 0)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Failed to release mouse button in finally: %s", exc)
 
         return {"start": [sx, sy], "end": [ex, ey], "button": button, "steps": steps}
 
