@@ -149,3 +149,14 @@ def test_nftables_restricts_dns_and_handles_allowed_domains(tmp_path: Path) -> N
     example_scope = json.loads((root / "config" / "scope.example.json").read_text(encoding="utf-8"))
     assert example_scope.get("allowed_dns_resolvers")
     assert "allowed_dns_resolvers" in (root / "README.md").read_text(encoding="utf-8")
+
+
+def test_guest_password_env_name_consistent() -> None:
+    from kali_computer_use.config import AppConfig
+
+    root = Path(__file__).resolve().parent.parent
+    example_cfg = json.loads((root / "config" / "config.example.json").read_text(encoding="utf-8"))
+    default_env = AppConfig().guest_password_env
+    assert default_env == example_cfg["guest_password_env"] == "KCU_GUEST_PASSWORD"
+    assert default_env in (root / "README.md").read_text(encoding="utf-8")
+    assert default_env in (root / "SECURITY.md").read_text(encoding="utf-8")

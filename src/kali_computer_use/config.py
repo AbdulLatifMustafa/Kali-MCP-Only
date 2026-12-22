@@ -81,7 +81,7 @@ class AppConfig(BaseModel):
 
     guest_channel: Literal["guestcontrol", "none"] = "guestcontrol"
     guest_username: str = ""
-    guest_password_env: str = "KALI_GUEST_PASSWORD"
+    guest_password_env: str = "KCU_GUEST_PASSWORD"
     guest_password_file: str = ""
     guest_display: str = ":0"
     guest_xauthority: str = ""
